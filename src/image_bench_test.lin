@@ -1,0 +1,147 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchGradientImage(w: I64, h: I64) -> Image {
+	let img = Image.New(w, h)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			let r = (x * 7 + y * 3 & 0xFF) as U8
+			let g = (y * 9 + x * 2 & 0xFF) as U8
+			let b = (200 - (x + y) % 180) as U8
+			img.SetPixel(x, y, Color.Rgba(r, g, b, 255 as U8))
+			x += 1
+		}
+		y += 1
+	}
+	img
+}
+
+fun BenchPatternImage(w: I64, h: I64) -> Image {
+	let img = Image.New(w, h)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			let cell = x / 8 + y / 8 & 1 == 0
+			let r = if cell { (40 + x / 2) as U8 } else { (180 - y) as U8 }
+			let g = if cell { (90 + y * 2) as U8 } else { (50 + x) as U8 }
+			let b = (x * 3 + y * 5 & 0xFF) as U8
+			let a = if x < w / 2 { 255 as U8 } else { 200 as U8 }
+			img.SetPixel(x, y, Color.Rgba(r, g, b, a))
+			x += 1
+		}
+		y += 1
+	}
+	img
+}
+
+@Bench
+fun BenchImageResizeBilinear128x96to256x192(b: ^testing.Bench) {
+	let img = BenchGradientImage(128, 96)
+	b.SetBytes(128 * 96 * 4)
+	b.Iter(() => {
+		match img.ResizeBilinear(256, 192) {
+			.Ok(out) => b.Keep(out.ByteLen())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchImageResizeNearest128x96to256x192(b: ^testing.Bench) {
+	let img = BenchGradientImage(128, 96)
+	b.SetBytes(128 * 96 * 4)
+	b.Iter(() => {
+		match img.ResizeNearest(256, 192) {
+			.Ok(out) => b.Keep(out.ByteLen())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchImageCropFlipGrayscale128x96(b: ^testing.Bench) {
+	let img = BenchGradientImage(128, 96)
+	b.SetBytes(128 * 96 * 4)
+	b.Iter(() => {
+		let cropped = match img.Crop(8, 8, 100, 70) {
+			.Ok(out) => out
+			.Err(_) => img
+		}
+		let flipped = cropped.FlipHorizontal()
+		let gray = flipped.ToGrayscale()
+		b.Keep(gray.ByteLen())
+	})
+}
+
+@Bench
+fun BenchImageBlit128x96Into256x192(b: ^testing.Bench) {
+	let src = BenchGradientImage(128, 96)
+	let dst = Image.New(256, 192)
+	b.SetBytes(128 * 96 * 4)
+	b.Iter(() => {
+		dst.Blit(src, 32, 24)
+		b.Keep(dst.pixels[0])
+	})
+}
+
+@Bench
+fun BenchJpegEncode128x96(b: ^testing.Bench) {
+	let img = BenchGradientImage(128, 96)
+	b.SetBytes(128 * 96 * 3)
+	b.Iter(() => {
+		match EncodeJpeg(img, 85) {
+			.Ok(bytes) => b.Keep(bytes.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchJpegDecode128x96(b: ^testing.Bench) {
+	let img = BenchGradientImage(128, 96)
+	let emptyJpg: List[U8] = []
+	let jpg = match EncodeJpeg(img, 85) {
+		.Ok(bytes) => bytes
+		.Err(_) => emptyJpg
+	}
+	b.SetBytes(jpg.Len())
+	b.Iter(() => {
+		match DecodeJpeg(jpg) {
+			.Ok(out) => b.Keep(out.ByteLen())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchWebpEncode64x48(b: ^testing.Bench) {
+	let img = BenchPatternImage(64, 48)
+	b.SetBytes(64 * 48 * 4)
+	b.Iter(() => {
+		match EncodeWebpLossless(img) {
+			.Ok(bytes) => b.Keep(bytes.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchWebpDecode64x48(b: ^testing.Bench) {
+	let img = BenchPatternImage(64, 48)
+	let emptyWebp: List[U8] = []
+	let webp = match EncodeWebpLossless(img) {
+		.Ok(bytes) => bytes
+		.Err(_) => emptyWebp
+	}
+	b.SetBytes(webp.Len())
+	b.Iter(() => {
+		match DecodeWebp(webp) {
+			.Ok(out) => b.Keep(out.ByteLen())
+			.Err(_) => {}
+		}
+	})
+}

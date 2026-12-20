@@ -29,6 +29,34 @@ fun HexToBytes(hex: String) -> List[U8] {
 	out
 }
 
+fun CloneByteList(src: List[U8]) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+fun TakeBytesPrefix(src: List[U8], n: I64) -> List[U8] {
+	let out: List[U8] = []
+	let lim = if n < src.Len() { n } else { src.Len() }
+	var i: I64 = 0
+	for i < lim {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+fun PushAscii4(out: List[U8], a: U8, b: U8, c: U8, d: U8) {
+	out.Push(a)
+	out.Push(b)
+	out.Push(c)
+	out.Push(d)
+}
+
 fun MustOk[T](t: ^testing.Test, res: Result[T, String], label: String, fallback: T) -> T {
 	match res {
 		.Ok(v) => v
@@ -515,4 +543,172 @@ fun TestMalformedAndTruncatedInputsRejected(t: ^testing.Test) {
 	AssertIsErr(t, EncodeWebpLossless(badImg), "EncodeWebp mismatched pixels")
 	AssertIsErr(t, EncodeJpeg(Image.New(0, 4), 85), "EncodeJpeg zero width")
 	AssertIsErr(t, EncodeWebpLossless(Image.New(4, 0)), "EncodeWebp zero height")
+}
+
+@Test
+fun TestImageBlitRowStrideAndResizeEdges(t: ^testing.Test) {
+	let src = Image.New(4, 3)
+	var y: I64 = 0
+	for y < 3 {
+		var x: I64 = 0
+		for x < 4 {
+			src.SetPixel(x, y, Color.Rgba((x * 50 + 10) as U8, (y * 60 + 20) as U8, ((x + y) * 30) as U8, 200 as U8))
+			x += 1
+		}
+		y += 1
+	}
+	t.Equal(src.RowStride(), 16)
+
+	// Blit with negative offset clips source top-left at destination (0, 0).
+	let dst = Image.New(6, 4)
+	dst.Blit(src, -1, 1)
+	AssertPixelEq(t, dst, 0, 1, Color.Rgba(60 as U8, 20 as U8, 30 as U8, 200 as U8))
+	AssertPixelEq(t, dst, 2, 1, Color.Rgba(160 as U8, 20 as U8, 90 as U8, 200 as U8))
+	AssertPixelEq(t, dst, 2, 3, Color.Rgba(160 as U8, 140 as U8, 150 as U8, 200 as U8))
+	AssertPixelEq(t, dst, 3, 1, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 0 as U8))
+	AssertPixelEq(t, dst, 0, 0, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 0 as U8))
+	// Clipped on bottom-right.
+	Blit(dst, src, 4, 2)
+	AssertPixelEq(t, dst, 4, 2, Color.Rgba(10 as U8, 20 as U8, 0 as U8, 200 as U8))
+	AssertPixelEq(t, dst, 5, 2, Color.Rgba(60 as U8, 20 as U8, 30 as U8, 200 as U8))
+
+	// 1x1 nearest and bilinear upscale preserve exact color.
+	let one = Image.Filled(1, 1, Color.Rgba(11 as U8, 22 as U8, 33 as U8, 44 as U8))
+	let upN = MustOk(t, one.ResizeNearest(3, 2), "ResizeNearest 1x1", dst)
+	t.Equal(upN.width, 3)
+	t.Equal(upN.height, 2)
+	AssertPixelEq(t, upN, 2, 1, Color.Rgba(11 as U8, 22 as U8, 33 as U8, 44 as U8))
+	let upB = MustOk(t, one.ResizeBilinear(3, 2), "ResizeBilinear 1x1", dst)
+	t.Equal(upB.width, 3)
+	t.Equal(upB.height, 2)
+	AssertPixelEq(t, upB, 2, 1, Color.Rgba(11 as U8, 22 as U8, 33 as U8, 44 as U8))
+
+	// Deep-copy guarantee for FromPixels and Clone.
+	let raw: List[U8] = [1 as U8, 2 as U8, 3 as U8, 4 as U8]
+	let made = MustOk(t, Image.FromPixels(1, 1, raw), "FromPixels 1x1", dst)
+	raw[0] = 99 as U8
+	AssertPixelEq(t, made, 0, 0, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 4 as U8))
+	let cloned = made.Clone()
+	cloned.SetPixel(0, 0, Color.Rgba(9 as U8, 9 as U8, 9 as U8, 9 as U8))
+	AssertPixelEq(t, made, 0, 0, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 4 as U8))
+
+	// Out-of-range target dimensions rejected.
+	AssertIsErr(t, src.ResizeNearest(MAX_IMAGE_DIMENSION + 1, 1), "ResizeNearest too wide")
+	AssertIsErr(t, src.ResizeBilinear(1, MAX_IMAGE_DIMENSION + 1), "ResizeBilinear too tall")
+}
+
+fun FindJpegMarker(data: List[U8], marker: I64) -> I64 {
+	var i: I64 = 0
+	for i + 1 < data.Len() {
+		if data[i] == 0xFF as U8 && data[i + 1] as I64 == marker { return i }
+		i += 1
+	}
+	-1
+}
+
+@Test
+fun TestJpegBaselineRejectionAndTruncationErrors(t: ^testing.Test) {
+	let src = Image.New(12, 10)
+	var y: I64 = 0
+	for y < 10 {
+		var x: I64 = 0
+		for x < 12 {
+			src.SetPixel(x, y, Color.Rgb((x * 17) as U8, (y * 21) as U8, ((x + y) * 11) as U8))
+			x += 1
+		}
+		y += 1
+	}
+	let jpg = MustOk(t, EncodeJpeg(src, 80), "EncodeJpeg for rejection tests", [])
+	let sof0Pos = FindJpegMarker(jpg, JPEG_SOF0)
+	t.Assert(sof0Pos > 0, "expected SOF0 marker in encoded JPEG")
+
+	// Progressive SOF2 explicitly rejected as unsupported Baseline DCT.
+	let sof2 = HexToBytes("ffd8ffc2000b080008000801011100ffd9")
+	match DecodeJpeg(sof2) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Assert(e.Contains("Baseline DCT SOF0"), "progressive error message, got: " + e)
+	}
+	// Non-8-bit sample precision rejected.
+	let prec12 = CloneByteList(jpg)
+	prec12[sof0Pos + 4] = 12 as U8
+	match DecodeJpeg(prec12) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Assert(e.Contains("unsupported sample precision 12"), "12-bit error message, got: " + e)
+	}
+	// SOS before SOF rejected.
+	AssertIsErr(t, DecodeJpeg(HexToBytes("ffd8ffda0008010100003f00ffd9")), "SOS before SOF0")
+	// Truncated entropy stream and header rejected cleanly.
+	AssertIsErr(t, DecodeJpeg(TakeBytesPrefix(jpg, jpg.Len() / 2)), "JPEG truncated mid-entropy")
+	AssertIsErr(t, DecodeJpeg(TakeBytesPrefix(jpg, 10)), "JPEG truncated header")
+}
+
+@Test
+fun TestWebpUnsupportedErrorsAndLargeLosslessRoundTrip(t: ^testing.Test) {
+	// Explicit ANIM chunk without VP8X animation flag still rejected.
+	let anim: List[U8] = []
+	PushAscii4(anim, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8)
+	PushU32LE(anim, 0)
+	PushAscii4(anim, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8)
+	PushAscii4(anim, 0x41 as U8, 0x4E as U8, 0x49 as U8, 0x4D as U8)
+	PushU32LE(anim, 6)
+	var ai: I64 = 0
+	for ai < 6 {
+		anim.Push(0 as U8)
+		ai += 1
+	}
+	let animSize = (anim.Len() - 8) as I64
+	anim[4] = (animSize & 0xFF) as U8
+	anim[5] = (animSize >> 8 & 0xFF) as U8
+	match DecodeWebp(anim) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Assert(e.Contains("ANIM"), "ANIM error message, got: " + e)
+	}
+
+	// Reserved VP8X feature flags rejected.
+	let vp8x: List[U8] = []
+	PushAscii4(vp8x, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8)
+	PushU32LE(vp8x, 0)
+	PushAscii4(vp8x, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8)
+	PushAscii4(vp8x, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x58 as U8)
+	PushU32LE(vp8x, 10)
+	vp8x.Push(0x40 as U8)
+	var vi: I64 = 0
+	for vi < 9 {
+		vp8x.Push(0 as U8)
+		vi += 1
+	}
+	let vp8xSize = (vp8x.Len() - 8) as I64
+	vp8x[4] = (vp8xSize & 0xFF) as U8
+	vp8x[5] = (vp8xSize >> 8 & 0xFF) as U8
+	match DecodeWebp(vp8x) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Assert(e.Contains("reserved VP8X feature flags"), "VP8X reserved flags error, got: " + e)
+	}
+
+	// Lossy VP8 chunk has explicit diagnostics.
+	match DecodeWebp(HexToBytes("524946461000000057454250565038200400000000000000")) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Assert(e.Contains("lossy VP8"), "lossy VP8 error message, got: " + e)
+	}
+
+	// 48x40 gradient + alpha + checkerboard lossless round-trip (exercises LZ77 + Huffman + alpha).
+	let big = Image.New(48, 40)
+	var y: I64 = 0
+	for y < 40 {
+		var x: I64 = 0
+		for x < 48 {
+			let checker = x / 4 + y / 4 & 1 == 0
+			let r = if checker { (x * 5) as U8 } else { (y * 6) as U8 }
+			let g = if checker { (y * 6) as U8 } else { (x * 5) as U8 }
+			let b = (200 - (x + y) % 150) as U8
+			let a = if x < 24 { 255 as U8 } else { (128 + x * 2) as U8 }
+			big.SetPixel(x, y, Color.Rgba(r, g, b, a))
+			x += 1
+		}
+		y += 1
+	}
+	let enc = MustOk(t, EncodeWebpLossless(big), "EncodeWebpLossless 48x40", [])
+	let dec = MustOk(t, DecodeWebp(enc), "DecodeWebp 48x40", Image.New(1, 1))
+	AssertImagesExact(t, dec, big)
+	t.Assert(enc.Len() < big.ByteLen(), "48x40 lossless WebP should compress below raw RGBA size")
 }
