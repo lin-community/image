@@ -404,13 +404,11 @@ fun Vp8lReadHuffmanCode(br: ^Vp8lBitReader, alphabetSize: I64) -> Result[Vp8lHuf
 	}
 
 	let clTree = match Vp8lBuildHuffTree(clCodeLengths) {
-
 		.Ok(t) => t
 		.Err(e) => return .Err(e)
 	}
 
 	let useMaxSymbol = match Vp8lBrReadBits(br, 1) {
-
 		.Ok(v) => v
 		.Err(e) => return .Err(e)
 	}
@@ -963,7 +961,6 @@ fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, S
 	}
 
 	var argb = match Vp8lDecodeImageStream(br, curWidth, height, true, mapX, mapY) {
-
 		.Ok(p) => p
 		.Err(e) => return .Err(e)
 	}
