@@ -1,0 +1,71 @@
+//! Concurrent cold-initialization regression tests for JPEG lazy tables (LIN_ISSUES #ISSUE-020).
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_THREADS)
+
+import std.testing
+import std.time
+
+@Test
+fun TestJpegLazyTablesConcurrentInitialization(t: ^testing.Test) {
+	// Fresh cold slots exercise the exact production loader code without touching shared caches.
+	let zigzagSlot = NewJpegZigzagSlotForTest()
+	let cosSlot = NewJpegCosSlotForTest()
+
+	let workers: I64 = 16
+	let tasks: List[Task[I64]] = []
+	var i: I64 = 0
+	for i < workers {
+		let zSlot = zigzagSlot
+		let cSlot = cosSlot
+		let idx = i
+		tasks.Push(spawn {
+			time.SleepMillis(2)
+			var ok = true
+			if !JpegZigzagCheckSlotForTest(zSlot) {
+				ok = false
+			}
+			if !JpegCosCheckSlotForTest(cSlot) {
+				ok = false
+			}
+			// Also exercise the shared module path and real JPEG encode/decode callers.
+			let img = Image.New(16, 12)
+			var y: I64 = 0
+			for y < 12 {
+				var x: I64 = 0
+				for x < 16 {
+					img.SetPixel(x, y, Color.Rgba((x * 13 + idx) as U8, (y * 17) as U8, ((x + y) * 9) as U8, 255 as U8))
+					x += 1
+				}
+				y += 1
+			}
+			match EncodeJpeg(img, 80) {
+				.Ok(bytes) => {
+					match DecodeJpeg(bytes) {
+						.Ok(dec) => {
+							if dec.width != 16 || dec.height != 12 {
+								ok = false
+							}
+						}
+						.Err(_) => {
+							ok = false
+						}
+					}
+				}
+				.Err(_) => {
+					ok = false
+				}
+			}
+			if ok {
+				1
+			} else {
+				0
+			}
+		})
+		i += 1
+	}
+	var passed: I64 = 0
+	for tk in tasks {
+		passed += tk.Join()
+	}
+	t.Equal(passed, workers)
+}
