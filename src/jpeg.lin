@@ -27,10 +27,10 @@ unsafe var jpegZigzagSlot: JpegZigzagSlot = JpegZigzagSlot{ lock: sync.SpinLock.
 
 def JpegZigzagSlot {
 	fun Get(var self) -> List[I64] {
-		match self.cache {
-			.Some(v) => return v
-			.None => {}
-		}
+		// Every cache read and write happens while holding the spin lock so publication
+		// is properly synchronized. If the lock is contended, do not spin (cooperative
+		// coroutines could deadlock on the owner) and do not read the cache unlocked:
+		// instead build an independent table for this caller.
 		if self.lock.TryLock() {
 			match self.cache {
 				.Some(v) => {
@@ -43,13 +43,6 @@ def JpegZigzagSlot {
 			self.cache = .Some(built)
 			self.lock.Unlock()
 			return built
-		}
-		// Another caller is building the table: never spin (cooperative coroutines could
-		// deadlock on the owner). Re-check the published cache; if still unavailable,
-		// compute an independent table for this caller so results are always complete.
-		match self.cache {
-			.Some(v) => return v
-			.None => {}
 		}
 		BuildJpegZigzagTable()
 	}
@@ -76,10 +69,8 @@ unsafe var jpegCosSlot: JpegCosSlot = JpegCosSlot{ lock: sync.SpinLock.New(); ca
 
 def JpegCosSlot {
 	fun Get(var self) -> List[I64] {
-		match self.cache {
-			.Some(v) => return v
-			.None => {}
-		}
+		// Lock-only cache access (non-blocking fallback table when contended), matching
+		// the zigzag slot so publication is race-free and never spins on the owner.
 		if self.lock.TryLock() {
 			match self.cache {
 				.Some(v) => {
@@ -92,13 +83,6 @@ def JpegCosSlot {
 			self.cache = .Some(built)
 			self.lock.Unlock()
 			return built
-		}
-		// Another caller is building the table: never spin (cooperative coroutines could
-		// deadlock on the owner). Re-check the published cache; if still unavailable,
-		// compute an independent table for this caller so results are always complete.
-		match self.cache {
-			.Some(v) => return v
-			.None => {}
 		}
 		BuildJpegDctCosTable()
 	}
@@ -136,6 +120,30 @@ pub fun JpegZigzagCheckSlotForTest(slot: ^JpegZigzagSlot) -> Bool {
 /// Creates a fresh cold JPEG DCT cosine slot for concurrent initialization tests.
 pub fun NewJpegCosSlotForTest() -> ^JpegCosSlot {
 	box JpegCosSlot{ lock: sync.SpinLock.New(); cache: .None }
+}
+
+@When(BuildTarget.IS_TEST)
+/// Acquires the JPEG zigzag slot lock for contention/fallback tests.
+pub fun JpegZigzagTryLockSlotForTest(slot: ^JpegZigzagSlot) -> Bool {
+	slot.lock.TryLock()
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the JPEG zigzag slot lock acquired via `JpegZigzagTryLockSlotForTest`.
+pub fun JpegZigzagUnlockSlotForTest(slot: ^JpegZigzagSlot) {
+	slot.lock.Unlock()
+}
+
+@When(BuildTarget.IS_TEST)
+/// Acquires the JPEG cosine slot lock for contention/fallback tests.
+pub fun JpegCosTryLockSlotForTest(slot: ^JpegCosSlot) -> Bool {
+	slot.lock.TryLock()
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the JPEG cosine slot lock acquired via `JpegCosTryLockSlotForTest`.
+pub fun JpegCosUnlockSlotForTest(slot: ^JpegCosSlot) {
+	slot.lock.Unlock()
 }
 
 @When(BuildTarget.IS_TEST)

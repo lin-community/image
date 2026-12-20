@@ -82,20 +82,56 @@ pub struct Image {
 }
 
 def Image {
+	/// Validates dimensions and allocates a transparent-black RGBA8 image buffer.
+	///
+	/// Rejects non-positive or oversized dimensions and overflow-safe pixel counts
+	/// exceeding `MAX_IMAGE_PIXELS` instead of allowing an overflowed allocation.
+	pub fun TryNew(width: I64, height: I64) -> Result[Image, String] {
+		match ValidateImageDimensions(width, height) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(e)
+		}
+		let total = width * height * 4
+		.Ok(Image{ width: width; height: height; pixels: AllocZeroBytes(total) })
+	}
+
 	/// Allocates a `width x height` transparent-black RGBA8 image buffer.
+	///
+	/// Negative axes clamp to zero (legacy behavior). Requests exceeding
+	/// `MAX_IMAGE_DIMENSION` on either axis or `MAX_IMAGE_PIXELS` are guarded by
+	/// returning an inert `0x0` image rather than overflowing `width * height * 4`
+	/// or attempting unbounded allocation. Use `TryNew` to receive a diagnostic.
 	pub fun New(width: I64, height: I64) -> Image {
 		let w = if width < 0 { 0 } else { width }
 		let h = if height < 0 { 0 } else { height }
+		if w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION {
+			return Image{ width: 0; height: 0; pixels: [] }
+		}
+		if w == 0 || h == 0 { return Image{ width: w; height: h; pixels: [] } }
+		match ValidateImageDimensions(w, h) {
+			.Ok(_) => {}
+			.Err(_) => return Image{ width: 0; height: 0; pixels: [] }
+		}
 		let total = w * h * 4
 		let pixels = AllocZeroBytes(total)
 		Image{ width: w; height: h; pixels: pixels }
 	}
 
 	/// Allocates a `width x height` RGBA8 image filled with `color`.
-
+	///
+	/// Negative axes clamp to zero (legacy behavior); invalid or oversized requests
+	/// return an inert `0x0` image instead of overflowing or unbounded allocation.
 	pub fun Filled(width: I64, height: I64, color: Color) -> Image {
 		let w = if width < 0 { 0 } else { width }
 		let h = if height < 0 { 0 } else { height }
+		if w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION {
+			return Image{ width: 0; height: 0; pixels: [] }
+		}
+		if w == 0 || h == 0 { return Image{ width: w; height: h; pixels: [] } }
+		match ValidateImageDimensions(w, h) {
+			.Ok(_) => {}
+			.Err(_) => return Image{ width: 0; height: 0; pixels: [] }
+		}
 		let count = w * h
 		let pixels: List[U8] = []
 		var i: I64 = 0
@@ -112,14 +148,9 @@ def Image {
 	/// Validates and constructs an `Image` from raw RGBA8 `pixels`.
 
 	pub fun FromPixels(width: I64, height: I64, pixels: List[U8]) -> Result[Image, String] {
-		if width <= 0 || height <= 0 {
-			return .Err("image: dimensions must be positive (got ${width}x${height})")
-		}
-		if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
-			return .Err("image: dimensions ${width}x${height} exceed maximum ${MAX_IMAGE_DIMENSION}")
-		}
-		if width * height > MAX_IMAGE_PIXELS {
-			return .Err("image: pixel count exceeds maximum ${MAX_IMAGE_PIXELS}")
+		match ValidateImageDimensions(width, height) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(e)
 		}
 		let expected = width * height * 4
 		if pixels.Len() != expected {
@@ -263,7 +294,9 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 	if width <= 0 || height <= 0 {
 		return .Err("image: crop dimensions must be positive (got ${width}x${height})")
 	}
-	if x < 0 || y < 0 || x + width > img.width || y + height > img.height {
+	// Subtraction-based bounds checks avoid overflowing `x + width` / `y + height`
+	// for extreme coordinates such as `I64` max (e.g. `x = I64_MAX - 1, width = 2`).
+	if img.width <= 0 || img.height <= 0 || x < 0 || y < 0 || width > img.width - x || height > img.height - y {
 		return .Err("image: crop rectangle (${x}, ${y}, ${width}, ${height}) out of bounds for ${img.width}x${img.height}")
 	}
 	let src = img.pixels
@@ -583,15 +616,25 @@ fun PushU32LE(out: List[U8], v: I64) {
 	out.Push((v >> 24 & 0xFF) as U8)
 }
 
-fun ValidateEncodeImage(img: Image) -> Result[Bool, String] {
-	if img.width <= 0 || img.height <= 0 {
-		return .Err("image: dimensions must be positive (got ${img.width}x${img.height})")
+/// Validates positive image dimensions against the maximum dimension and pixel caps
+/// using division so the pixel-count check cannot overflow `I64`.
+fun ValidateImageDimensions(width: I64, height: I64) -> Result[Bool, String] {
+	if width <= 0 || height <= 0 {
+		return .Err("image: dimensions must be positive (got ${width}x${height})")
 	}
-	if img.width > MAX_IMAGE_DIMENSION || img.height > MAX_IMAGE_DIMENSION {
-		return .Err("image: dimensions ${img.width}x${img.height} exceed maximum ${MAX_IMAGE_DIMENSION}")
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+		return .Err("image: dimensions ${width}x${height} exceed maximum ${MAX_IMAGE_DIMENSION}")
 	}
-	if img.width * img.height > MAX_IMAGE_PIXELS {
+	if width > MAX_IMAGE_PIXELS / height {
 		return .Err("image: pixel count exceeds maximum ${MAX_IMAGE_PIXELS}")
+	}
+	.Ok(true)
+}
+
+fun ValidateEncodeImage(img: Image) -> Result[Bool, String] {
+	match ValidateImageDimensions(img.width, img.height) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
 	}
 	let expected = img.width * img.height * 4
 	if img.pixels.Len() != expected {
