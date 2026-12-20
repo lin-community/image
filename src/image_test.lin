@@ -597,6 +597,118 @@ fun TestImageBlitRowStrideAndResizeEdges(t: ^testing.Test) {
 	AssertIsErr(t, src.ResizeBilinear(1, MAX_IMAGE_DIMENSION + 1), "ResizeBilinear too tall")
 }
 
+@Test
+fun TestImageOverflowGuardsAndCropValidation(t: ^testing.Test) {
+	let i64Max: I64 = 9223372036854775807
+	let i64Min: I64 = -9223372036854775807 - 1
+	let huge32: I64 = 2147483648
+
+	// Constructor guards: extreme/overflowing allocations return an inert 0x0 image.
+	let hugeSquare = Image.New(huge32, huge32)
+	t.Equal(hugeSquare.width, 0)
+	t.Equal(hugeSquare.height, 0)
+	t.Equal(hugeSquare.pixels.Len(), 0)
+	let hugeW = Image.New(i64Max, 1)
+	t.Equal(hugeW.width, 0)
+	t.Equal(hugeW.height, 0)
+	t.Equal(hugeW.ByteLen(), 0)
+	let hugeH = Image.New(1, i64Max)
+	t.Equal(hugeH.width, 0)
+	t.Equal(hugeH.height, 0)
+	t.Equal(hugeH.ByteLen(), 0)
+	let hugeBoth = Image.New(i64Max, i64Max)
+	t.Equal(hugeBoth.width, 0)
+	t.Equal(hugeBoth.height, 0)
+	t.Equal(hugeBoth.ByteLen(), 0)
+	let hugeNegative = Image.New(i64Min, i64Min)
+	t.Equal(hugeNegative.width, 0)
+	t.Equal(hugeNegative.height, 0)
+	// Pixel cap (9000 * 9000 = 81 MP > 64 MP) and axis cap are also guarded.
+	let overPixels = Image.New(9000, 9000)
+	t.Equal(overPixels.width, 0)
+	t.Equal(overPixels.height, 0)
+	let overAxis = Image.New(MAX_IMAGE_DIMENSION + 1, 1)
+	t.Equal(overAxis.width, 0)
+	t.Equal(overAxis.height, 0)
+	// Legacy zero/negative clamping remains intact for in-range axes.
+	let zeroW = Image.New(0, 4)
+	t.Equal(zeroW.width, 0)
+	t.Equal(zeroW.height, 4)
+	t.Equal(zeroW.ByteLen(), 0)
+	let negW = Image.New(-3, 4)
+	t.Equal(negW.width, 0)
+	t.Equal(negW.height, 4)
+	t.Equal(negW.ByteLen(), 0)
+	let zeroH = Image.Filled(4, 0, Color.Rgb(1 as U8, 2 as U8, 3 as U8))
+	t.Equal(zeroH.width, 4)
+	t.Equal(zeroH.height, 0)
+	t.Equal(zeroH.ByteLen(), 0)
+
+	// Filled uses the same allocation guards.
+	let filledHuge = Image.Filled(huge32, huge32, Color.Rgb(1 as U8, 2 as U8, 3 as U8))
+	t.Equal(filledHuge.width, 0)
+	t.Equal(filledHuge.height, 0)
+	t.Equal(filledHuge.ByteLen(), 0)
+	let filledOver = Image.Filled(9000, 9000, Color.Rgb(1 as U8, 2 as U8, 3 as U8))
+	t.Equal(filledOver.width, 0)
+	t.Equal(filledOver.height, 0)
+	t.Equal(filledOver.ByteLen(), 0)
+
+	// Additive checked constructor reports diagnostic errors instead of allocating.
+	let okImg = MustOk(t, Image.TryNew(4, 3), "TryNew valid", Image.New(1, 1))
+	t.Equal(okImg.width, 4)
+	t.Equal(okImg.height, 3)
+	t.Equal(okImg.ByteLen(), 48)
+	AssertIsErr(t, Image.TryNew(0, 4), "TryNew zero width")
+	AssertIsErr(t, Image.TryNew(-1, 4), "TryNew negative width")
+	AssertIsErr(t, Image.TryNew(MAX_IMAGE_DIMENSION + 1, 1), "TryNew over dimension")
+	AssertIsErr(t, Image.TryNew(9000, 9000), "TryNew over pixel cap")
+	AssertIsErr(t, Image.TryNew(huge32, huge32), "TryNew 2^31 square")
+	AssertIsErr(t, Image.TryNew(i64Max, 1), "TryNew I64 max width")
+	AssertIsErr(t, Image.TryNew(1, i64Max), "TryNew I64 max height")
+
+	// FromPixels and encoder validation share overflow-safe dimension validation.
+	AssertIsErr(t, Image.FromPixels(i64Max, i64Max, []), "FromPixels overflow")
+	AssertIsErr(t, Image.FromPixels(9000, 9000, []), "FromPixels pixel cap")
+	let one = MustOk(t, Image.FromPixels(1, 1, [7 as U8, 8 as U8, 9 as U8, 10 as U8]), "FromPixels top-left", okImg)
+	AssertPixelEq(t, one, 0, 0, Color.Rgba(7 as U8, 8 as U8, 9 as U8, 10 as U8))
+	let badHuge = Image{ width: huge32; height: huge32; pixels: [] }
+	AssertIsErr(t, EncodeJpeg(badHuge, 85), "EncodeJpeg huge dims")
+	AssertIsErr(t, EncodeWebpLossless(badHuge), "EncodeWebp huge dims")
+
+	// Crop bounds checks use subtraction and reject extreme/overflowing rectangles.
+	let img = Image.New(4, 3)
+	var y: I64 = 0
+	for y < 3 {
+		var x: I64 = 0
+		for x < 4 {
+			img.SetPixel(x, y, Color.Rgba((x * 10 + 1) as U8, (y * 20 + 2) as U8, ((x + y) * 5) as U8, 255 as U8))
+			x += 1
+		}
+		y += 1
+	}
+	AssertIsErr(t, img.Crop(i64Max, 0, 1, 1), "crop x I64 max")
+	AssertIsErr(t, img.Crop(i64Max - 1, 0, 2, 1), "crop x I64 max-1 width2")
+	AssertIsErr(t, img.Crop(0, i64Max - 1, 1, 2), "crop y I64 max-1 height2")
+	AssertIsErr(t, img.Crop(i64Max, i64Max, 1, 1), "crop huge x/y")
+	AssertIsErr(t, img.Crop(0, 0, i64Max, i64Max), "crop huge dims")
+	AssertIsErr(t, img.Crop(1, 0, i64Max, 1), "crop huge width")
+	AssertIsErr(t, img.Crop(0, 1, 1, i64Max), "crop huge height")
+	AssertIsErr(t, img.Crop(-1, 0, 1, 1), "crop negative x")
+	AssertIsErr(t, img.Crop(0, -1, 1, 1), "crop negative y")
+	AssertIsErr(t, img.Crop(i64Min, 0, 1, 1), "crop I64 min x")
+	AssertIsErr(t, img.Crop(0, i64Min, 1, 1), "crop I64 min y")
+	AssertIsErr(t, img.Crop(0, 0, -1, 1), "crop negative width")
+	AssertIsErr(t, img.Crop(0, 0, 1, -1), "crop negative height")
+	AssertIsErr(t, img.Crop(0, 0, i64Max, 1), "crop width I64 max")
+	AssertIsErr(t, img.Crop(0, 0, 1, i64Max), "crop height I64 max")
+	// Valid crops still preserve exact pixels (including full-image crop).
+	let full = MustOk(t, img.Crop(0, 0, 4, 3), "crop full image", Image.New(1, 1))
+	AssertImagesExact(t, full, img)
+	let corner = MustOk(t, img.Crop(3, 2, 1, 1), "crop bottom-right", Image.New(1, 1))
+	AssertPixelEq(t, corner, 0, 0, Color.Rgba(31 as U8, 42 as U8, 25 as U8, 255 as U8))
+}
+
 fun FindJpegMarker(data: List[U8], marker: I64) -> I64 {
 	var i: I64 = 0
 	for i + 1 < data.Len() {

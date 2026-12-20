@@ -69,3 +69,139 @@ fun TestJpegLazyTablesConcurrentInitialization(t: ^testing.Test) {
 	}
 	t.Equal(passed, workers)
 }
+
+@Test
+fun TestJpegLazyTablesContendedFallbackNonBlocking(t: ^testing.Test) {
+	let zigzagSlot = NewJpegZigzagSlotForTest()
+	let cosSlot = NewJpegCosSlotForTest()
+
+	t.Assert(JpegZigzagTryLockSlotForTest(zigzagSlot), "acquire zigzag slot lock")
+	t.Assert(JpegCosTryLockSlotForTest(cosSlot), "acquire cos slot lock")
+
+	// The caller already owns each lock, so Get must take its non-blocking
+	// independent-build fallback instead of spinning or reading the cache unlocked.
+	if !JpegZigzagCheckSlotForTest(zigzagSlot) {
+		t.Fail("JPEG zigzag fallback table malformed")
+	}
+	if !JpegCosCheckSlotForTest(cosSlot) {
+		t.Fail("JPEG cosine fallback table malformed")
+	}
+
+	JpegZigzagUnlockSlotForTest(zigzagSlot)
+	JpegCosUnlockSlotForTest(cosSlot)
+
+	// After releasing the lock, normal locked cache population still works.
+	if !JpegZigzagCheckSlotForTest(zigzagSlot) {
+		t.Fail("JPEG zigzag slot failed after unlock")
+	}
+	if !JpegCosCheckSlotForTest(cosSlot) {
+		t.Fail("JPEG cosine slot failed after unlock")
+	}
+}
+
+@Test
+fun TestJpegLazyTablesConcurrentColdHotStress(t: ^testing.Test) {
+	// Warm slots are read concurrently alongside freshly allocated cold slots each round.
+	let hotZigzag = NewJpegZigzagSlotForTest()
+	let hotCos = NewJpegCosSlotForTest()
+	if !JpegZigzagCheckSlotForTest(hotZigzag) {
+		t.Fail("failed to warm JPEG zigzag slot")
+	}
+	if !JpegCosCheckSlotForTest(hotCos) {
+		t.Fail("failed to warm JPEG cosine slot")
+	}
+
+	let rounds: I64 = 3
+	let workers: I64 = 8
+	let iterations: I64 = 4
+	var round: I64 = 0
+	for round < rounds {
+		let coldZigzag = NewJpegZigzagSlotForTest()
+		let coldCos = NewJpegCosSlotForTest()
+		let tasks: List[Task[I64]] = []
+		var i: I64 = 0
+		for i < workers {
+			let cZ = coldZigzag
+			let cC = coldCos
+			let hZ = hotZigzag
+			let hC = hotCos
+			let workerId = i
+			tasks.Push(spawn {
+				if workerId == 0 {
+					time.SleepMillis(1)
+				}
+				var ok = true
+				var iter: I64 = 0
+				for iter < iterations {
+					if !JpegZigzagCheckSlotForTest(cZ) {
+						ok = false
+					}
+					if !JpegZigzagCheckSlotForTest(hZ) {
+						ok = false
+					}
+					if !JpegCosCheckSlotForTest(cC) {
+						ok = false
+					}
+					if !JpegCosCheckSlotForTest(hC) {
+						ok = false
+					}
+					iter += 1
+				}
+				// Exercise the real JPEG encode/decode path on shared hot and cold tables.
+				let img = Image.New(8, 8)
+				var y: I64 = 0
+				for y < 8 {
+					var x: I64 = 0
+					for x < 8 {
+						img.SetPixel(x, y, Color.Rgba((x * 23 + workerId * 7) as U8, (y * 19 + round) as U8, ((x + y) * 11) as U8, 255 as U8))
+						x += 1
+					}
+					y += 1
+				}
+				match EncodeJpeg(img, 80) {
+					.Ok(bytes) => {
+						match DecodeJpeg(bytes) {
+							.Ok(dec) => {
+								if dec.width != 8 || dec.height != 8 || dec.ByteLen() != 256 {
+									ok = false
+								}
+								match dec.GetPixel(0, 0) {
+									.Some(_) => {}
+									.None => {
+										ok = false
+									}
+								}
+							}
+							.Err(_) => {
+								ok = false
+							}
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				if ok {
+					1
+				} else {
+					0
+				}
+			})
+			i += 1
+		}
+		var passed: I64 = 0
+		for tk in tasks {
+			passed += tk.Join()
+		}
+		t.Equal(passed, workers)
+		round += 1
+	}
+
+	// Tables remain complete and deterministic after concurrent cold/hot churn.
+	if !JpegZigzagCheckSlotForTest(hotZigzag) {
+		t.Fail("JPEG zigzag hot slot malformed after stress")
+	}
+	if !JpegCosCheckSlotForTest(hotCos) {
+		t.Fail("JPEG cosine hot slot malformed after stress")
+	}
+}
