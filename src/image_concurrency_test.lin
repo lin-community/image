@@ -240,3 +240,82 @@ fun TestJpegStdEncSlotConcurrentAndContended(t: ^testing.Test) {
 		t.Fail("JPEG std encoder slot failed after unlock")
 	}
 }
+
+@Test
+fun TestJpegProductionAtomicCachesContendedWorkerStress(t: ^testing.Test) {
+	// Hold all three production atomic guards so worker encode/decode must use the fallback tables.
+	let lockZ = JpegZigzagGlobalTryLockForTest(true)
+	let lockC = JpegCosGlobalTryLockForTest(true)
+	let lockS = JpegStdEncGlobalTryLockForTest(true)
+	if !lockZ || !lockC || !lockS {
+		if lockS {
+			JpegStdEncGlobalUnlockForTest()
+		}
+		if lockC {
+			JpegCosGlobalUnlockForTest()
+		}
+		if lockZ {
+			JpegZigzagGlobalUnlockForTest()
+		}
+		t.Fail("failed to acquire production JPEG atomic-cache guards")
+		return
+	}
+	let workers: I64 = 8
+	let tasks: List[Task[I64]] = []
+	var i: I64 = 0
+	for i < workers {
+		let idx = i
+		tasks.Push(spawn {
+			let img = Image.New(16, 12)
+			var y: I64 = 0
+			for y < 12 {
+				var x: I64 = 0
+				for x < 16 {
+					img.SetPixel(x, y, Color.Rgba((x * 13 + idx) as U8, (y * 17) as U8, ((x + y) * 9) as U8, 255 as U8))
+					x += 1
+				}
+				y += 1
+			}
+			match EncodeJpeg(img, 80) {
+				.Ok(bytes) => match DecodeJpeg(bytes) {
+					.Ok(dec) => {
+						if dec.width == 16 && dec.height == 12 && dec.ByteLen() == 768 {
+							1
+						} else {
+							0
+						}
+					}
+					.Err(_) => 0
+				}
+				.Err(_) => 0
+			}
+		})
+		i += 1
+	}
+	var passed: I64 = 0
+	for tk in tasks {
+		passed += tk.Join()
+	}
+	// Direct probes while the guards are held exercise each production contended fallback.
+	let zFallbackOk = JpegZigzagProductionTableValidForTest()
+	let cFallbackOk = JpegCosProductionTableValidForTest()
+	let sFallbackOk = JpegStdEncProductionTablesValidForTest()
+	let remainedCold = !JpegZigzagGlobalCacheLoadedForTest() && !JpegCosGlobalCacheLoadedForTest() && !JpegStdEncGlobalCacheLoadedForTest()
+	JpegStdEncGlobalUnlockForTest()
+	JpegCosGlobalUnlockForTest()
+	JpegZigzagGlobalUnlockForTest()
+	t.Equal(passed, workers)
+	t.Assert(zFallbackOk, "contended zigzag fallback malformed under worker stress")
+	t.Assert(cFallbackOk, "contended cosine fallback malformed under worker stress")
+	t.Assert(sFallbackOk, "contended std encoder fallback malformed under worker stress")
+	t.Assert(remainedCold, "contended fallback populated a production global cache")
+	// After releasing contention, the production caches populate and remain canonical.
+	let warmedZ = JpegZigzagProductionTableValidForTest()
+	let warmedC = JpegCosProductionTableValidForTest()
+	let warmedS = JpegStdEncProductionTablesValidForTest()
+	let loaded = JpegZigzagGlobalCacheLoadedForTest() && JpegCosGlobalCacheLoadedForTest() && JpegStdEncGlobalCacheLoadedForTest()
+	t.Assert(warmedZ, "zigzag production table malformed after contention release")
+	t.Assert(warmedC, "cosine production table malformed after contention release")
+	t.Assert(warmedS, "std encoder production tables malformed after contention release")
+	t.Assert(loaded, "production JPEG atomic caches were not populated after contention release")
+}

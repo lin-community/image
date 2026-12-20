@@ -1,0 +1,113 @@
+//! Direct regression tests for production atomic CompareExchange lazy-cache contention/fallback (LIN_ISSUES #ISSUE-025).
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestJpegZigzagAtomicGlobalCacheContendedFallback(t: ^testing.Test) {
+	// Force a cold production cache and hold the actual atomic guard so the contended fallback path runs.
+	let locked = JpegZigzagGlobalTryLockForTest(true)
+	if !locked {
+		t.Fail("failed to acquire production zigzag atomic-cache guard")
+		return
+	}
+	let fallbackOk = JpegZigzagProductionTableValidForTest()
+	let fallback2Ok = JpegZigzagProductionTableValidForTest()
+	let remainedCold = !JpegZigzagGlobalCacheLoadedForTest()
+	JpegZigzagGlobalUnlockForTest()
+	t.Assert(fallbackOk, "contended zigzag fallback table malformed")
+	t.Assert(fallback2Ok, "repeated contended zigzag fallback table malformed")
+	t.Assert(remainedCold, "contended zigzag fallback must not populate the global cache")
+
+	// The uncontended production path populates the cache and returns the canonical table.
+	let cachedOk = JpegZigzagProductionTableValidForTest()
+	let loaded = JpegZigzagGlobalCacheLoadedForTest()
+	t.Assert(cachedOk, "production zigzag table malformed after uncontended load")
+	t.Assert(loaded, "production zigzag global cache was not populated")
+
+	// Warm-cache contention still uses the independent fallback and preserves the cached table.
+	let lockedWarm = JpegZigzagGlobalTryLockForTest(false)
+	if !lockedWarm {
+		t.Fail("failed to reacquire production zigzag atomic-cache guard")
+		return
+	}
+	let warmFallbackOk = JpegZigzagProductionTableValidForTest()
+	let stillLoaded = JpegZigzagGlobalCacheLoadedForTest()
+	JpegZigzagGlobalUnlockForTest()
+	t.Assert(warmFallbackOk, "warm contended zigzag fallback table malformed")
+	t.Assert(stillLoaded, "warm contended zigzag fallback must preserve the global cache")
+	t.Assert(JpegZigzagProductionTableValidForTest(), "cached zigzag table malformed after warm contention")
+}
+
+@Test
+fun TestJpegCosAtomicGlobalCacheContendedFallback(t: ^testing.Test) {
+	// Force a cold production cache and hold the actual atomic guard so the contended fallback path runs.
+	let locked = JpegCosGlobalTryLockForTest(true)
+	if !locked {
+		t.Fail("failed to acquire production cosine atomic-cache guard")
+		return
+	}
+	let fallbackOk = JpegCosProductionTableValidForTest()
+	let fallback2Ok = JpegCosProductionTableValidForTest()
+	let remainedCold = !JpegCosGlobalCacheLoadedForTest()
+	JpegCosGlobalUnlockForTest()
+	t.Assert(fallbackOk, "contended cosine fallback table malformed")
+	t.Assert(fallback2Ok, "repeated contended cosine fallback table malformed")
+	t.Assert(remainedCold, "contended cosine fallback must not populate the global cache")
+
+	// The uncontended production path populates the cache and returns the canonical table.
+	let cachedOk = JpegCosProductionTableValidForTest()
+	let loaded = JpegCosGlobalCacheLoadedForTest()
+	t.Assert(cachedOk, "production cosine table malformed after uncontended load")
+	t.Assert(loaded, "production cosine global cache was not populated")
+
+	// Warm-cache contention still uses the independent fallback and preserves the cached table.
+	let lockedWarm = JpegCosGlobalTryLockForTest(false)
+	if !lockedWarm {
+		t.Fail("failed to reacquire production cosine atomic-cache guard")
+		return
+	}
+	let warmFallbackOk = JpegCosProductionTableValidForTest()
+	let stillLoaded = JpegCosGlobalCacheLoadedForTest()
+	JpegCosGlobalUnlockForTest()
+	t.Assert(warmFallbackOk, "warm contended cosine fallback table malformed")
+	t.Assert(stillLoaded, "warm contended cosine fallback must preserve the global cache")
+	t.Assert(JpegCosProductionTableValidForTest(), "cached cosine table malformed after warm contention")
+}
+
+@Test
+fun TestJpegStdEncAtomicGlobalCacheContendedFallback(t: ^testing.Test) {
+	// Force a cold production cache and hold the actual atomic guard so the contended fallback path runs.
+	let locked = JpegStdEncGlobalTryLockForTest(true)
+	if !locked {
+		t.Fail("failed to acquire production standard-encoder atomic-cache guard")
+		return
+	}
+	let fallbackOk = JpegStdEncProductionTablesValidForTest()
+	let fallback2Ok = JpegStdEncProductionTablesValidForTest()
+	let remainedCold = !JpegStdEncGlobalCacheLoadedForTest()
+	JpegStdEncGlobalUnlockForTest()
+	t.Assert(fallbackOk, "contended standard-encoder fallback tables malformed")
+	t.Assert(fallback2Ok, "repeated contended standard-encoder fallback tables malformed")
+	t.Assert(remainedCold, "contended standard-encoder fallback must not populate the global cache")
+
+	// The uncontended production path populates the cache and returns the canonical tables.
+	let cachedOk = JpegStdEncProductionTablesValidForTest()
+	let loaded = JpegStdEncGlobalCacheLoadedForTest()
+	t.Assert(cachedOk, "production standard-encoder tables malformed after uncontended load")
+	t.Assert(loaded, "production standard-encoder global cache was not populated")
+
+	// Warm-cache contention still uses the independent fallback and preserves the cached tables.
+	let lockedWarm = JpegStdEncGlobalTryLockForTest(false)
+	if !lockedWarm {
+		t.Fail("failed to reacquire production standard-encoder atomic-cache guard")
+		return
+	}
+	let warmFallbackOk = JpegStdEncProductionTablesValidForTest()
+	let stillLoaded = JpegStdEncGlobalCacheLoadedForTest()
+	JpegStdEncGlobalUnlockForTest()
+	t.Assert(warmFallbackOk, "warm contended standard-encoder fallback tables malformed")
+	t.Assert(stillLoaded, "warm contended standard-encoder fallback must preserve the global cache")
+	t.Assert(JpegStdEncProductionTablesValidForTest(), "cached standard-encoder tables malformed after warm contention")
+}

@@ -1,5 +1,6 @@
 //! Pure-Lin Baseline JPEG (ITU-T T.81 / JFIF) decoder and encoder.
 
+import core.atomic
 import core.sync
 
 const JPEG_SOI: I64 = 0xD8
@@ -23,7 +24,9 @@ struct JpegZigzagSlot {
 	cache: ?List[I64]
 }
 
-unsafe var jpegZigzagSlot: JpegZigzagSlot = JpegZigzagSlot{ lock: sync.SpinLock.New(); cache: .None }
+// ISSUE-025 workaround: separate literal-initialized globals for dependency-safe lazy init.
+unsafe var jpegZigzagGlobalLock: atomic.Bool = atomic.Bool.New(false)
+unsafe var jpegZigzagGlobalCache: ?List[I64] = .None
 
 def JpegZigzagSlot {
 	fun Get(var self) -> List[I64] {
@@ -50,8 +53,19 @@ def JpegZigzagSlot {
 
 fun JpegZigzagTable() -> List[I64] {
 	unsafe {
-		jpegZigzagSlot.Get()
+		if jpegZigzagGlobalLock.CompareExchange(false, true) {
+			let cached = jpegZigzagGlobalCache
+			if let .Some(v) = cached {
+				jpegZigzagGlobalLock.Store(false)
+				return v
+			}
+			let built = BuildJpegZigzagTable()
+			jpegZigzagGlobalCache = .Some(built)
+			jpegZigzagGlobalLock.Store(false)
+			return built
+		}
 	}
+	BuildJpegZigzagTable()
 }
 
 // 15-bit fixed-point cosine matrix: round(0.5 * C(u) * cos((2x+1)*u*pi/16) * 32768).
@@ -65,7 +79,9 @@ struct JpegCosSlot {
 	cache: ?List[I64]
 }
 
-unsafe var jpegCosSlot: JpegCosSlot = JpegCosSlot{ lock: sync.SpinLock.New(); cache: .None }
+// ISSUE-025 workaround: separate literal-initialized globals for dependency-safe lazy init.
+unsafe var jpegCosGlobalLock: atomic.Bool = atomic.Bool.New(false)
+unsafe var jpegCosGlobalCache: ?List[I64] = .None
 
 def JpegCosSlot {
 	fun Get(var self) -> List[I64] {
@@ -90,8 +106,19 @@ def JpegCosSlot {
 
 fun JpegDctCosTable() -> List[I64] {
 	unsafe {
-		jpegCosSlot.Get()
+		if jpegCosGlobalLock.CompareExchange(false, true) {
+			let cached = jpegCosGlobalCache
+			if let .Some(v) = cached {
+				jpegCosGlobalLock.Store(false)
+				return v
+			}
+			let built = BuildJpegDctCosTable()
+			jpegCosGlobalCache = .Some(built)
+			jpegCosGlobalLock.Store(false)
+			return built
+		}
 	}
+	BuildJpegDctCosTable()
 }
 
 @When(BuildTarget.IS_TEST)
@@ -111,6 +138,55 @@ pub fun JpegZigzagCheckSlotForTest(slot: ^JpegZigzagSlot) -> Bool {
 		let v = t[i]
 		if v < 0 || v >= 64 || seen[v] != 0 { return false }
 		seen[v] = 1
+		i += 1
+	}
+	true
+}
+
+@When(BuildTarget.IS_TEST)
+/// Attempts to acquire the production zigzag atomic-cache guard for contention tests.
+/// When `clearCache` is true, resets the production cache under the guard.
+pub fun JpegZigzagGlobalTryLockForTest(clearCache: Bool) -> Bool {
+	unsafe {
+		if jpegZigzagGlobalLock.CompareExchange(false, true) {
+			if clearCache {
+				jpegZigzagGlobalCache = .None
+			}
+			true
+		} else {
+			false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the production zigzag atomic-cache guard acquired for tests.
+pub fun JpegZigzagGlobalUnlockForTest() {
+	unsafe {
+		jpegZigzagGlobalLock.Store(false)
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Reports whether the production zigzag atomic cache has been populated.
+pub fun JpegZigzagGlobalCacheLoadedForTest() -> Bool {
+	unsafe {
+		match jpegZigzagGlobalCache {
+			.Some(_) => true
+			.None => false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Calls the production zigzag atomic-cache path and verifies the returned table matches the canonical zigzag table.
+pub fun JpegZigzagProductionTableValidForTest() -> Bool {
+	let actual = JpegZigzagTable()
+	let expected = BuildJpegZigzagTable()
+	if actual.Len() != 64 { return false }
+	var i: I64 = 0
+	for i < 64 {
+		if actual[i] != expected[i] { return false }
 		i += 1
 	}
 	true
@@ -155,6 +231,55 @@ pub fun JpegCosCheckSlotForTest(slot: ^JpegCosSlot) -> Bool {
 	var i: I64 = 0
 	for i < 64 {
 		if t[i] != expected[i] { return false }
+		i += 1
+	}
+	true
+}
+
+@When(BuildTarget.IS_TEST)
+/// Attempts to acquire the production DCT cosine atomic-cache guard for contention tests.
+/// When `clearCache` is true, resets the production cache under the guard.
+pub fun JpegCosGlobalTryLockForTest(clearCache: Bool) -> Bool {
+	unsafe {
+		if jpegCosGlobalLock.CompareExchange(false, true) {
+			if clearCache {
+				jpegCosGlobalCache = .None
+			}
+			true
+		} else {
+			false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the production DCT cosine atomic-cache guard acquired for tests.
+pub fun JpegCosGlobalUnlockForTest() {
+	unsafe {
+		jpegCosGlobalLock.Store(false)
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Reports whether the production DCT cosine atomic cache has been populated.
+pub fun JpegCosGlobalCacheLoadedForTest() -> Bool {
+	unsafe {
+		match jpegCosGlobalCache {
+			.Some(_) => true
+			.None => false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Calls the production DCT cosine atomic-cache path and verifies all entries match the canonical table.
+pub fun JpegCosProductionTableValidForTest() -> Bool {
+	let actual = JpegDctCosTable()
+	let expected = BuildJpegDctCosTable()
+	if actual.Len() != expected.Len() { return false }
+	var i: I64 = 0
+	for i < actual.Len() {
+		if actual[i] != expected[i] { return false }
 		i += 1
 	}
 	true
@@ -1044,7 +1169,9 @@ struct JpegStdEncSlot {
 	cache: ?JpegStdEncTables
 }
 
-unsafe var jpegStdEncSlot: JpegStdEncSlot = JpegStdEncSlot{ lock: sync.SpinLock.New(); cache: .None }
+// ISSUE-025 workaround: separate literal-initialized globals for dependency-safe lazy init.
+unsafe var jpegStdEncGlobalLock: atomic.Bool = atomic.Bool.New(false)
+unsafe var jpegStdEncGlobalCache: ?JpegStdEncTables = .None
 
 fun BuildJpegStdEncTables() -> JpegStdEncTables {
 	JpegStdEncTables{
@@ -1076,8 +1203,19 @@ def JpegStdEncSlot {
 
 fun JpegStdEncTablesGet() -> JpegStdEncTables {
 	unsafe {
-		jpegStdEncSlot.Get()
+		if jpegStdEncGlobalLock.CompareExchange(false, true) {
+			let cached = jpegStdEncGlobalCache
+			if let .Some(v) = cached {
+				jpegStdEncGlobalLock.Store(false)
+				return v
+			}
+			let built = BuildJpegStdEncTables()
+			jpegStdEncGlobalCache = .Some(built)
+			jpegStdEncGlobalLock.Store(false)
+			return built
+		}
 	}
+	BuildJpegStdEncTables()
 }
 
 @When(BuildTarget.IS_TEST)
@@ -1112,11 +1250,56 @@ fun JpegHuffEncMatches(a: JpegHuffEnc, b: JpegHuffEnc) -> Bool {
 }
 
 @When(BuildTarget.IS_TEST)
-/// Loads through a provided standard-encoder slot and verifies all four tables match the canonical build.
-pub fun JpegStdEncCheckSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
-	let t = slot.Get()
+fun JpegStdEncTablesValidForTest(t: JpegStdEncTables) -> Bool {
 	let expected = BuildJpegStdEncTables()
 	JpegHuffEncMatches(t.dcLuma, expected.dcLuma) && JpegHuffEncMatches(t.acLuma, expected.acLuma) && JpegHuffEncMatches(t.dcChroma, expected.dcChroma) && JpegHuffEncMatches(t.acChroma, expected.acChroma)
+}
+
+@When(BuildTarget.IS_TEST)
+/// Loads through a provided standard-encoder slot and verifies all four tables match the canonical build.
+pub fun JpegStdEncCheckSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
+	JpegStdEncTablesValidForTest(slot.Get())
+}
+
+@When(BuildTarget.IS_TEST)
+/// Attempts to acquire the production standard-encoder atomic-cache guard for contention tests.
+/// When `clearCache` is true, resets the production cache under the guard.
+pub fun JpegStdEncGlobalTryLockForTest(clearCache: Bool) -> Bool {
+	unsafe {
+		if jpegStdEncGlobalLock.CompareExchange(false, true) {
+			if clearCache {
+				jpegStdEncGlobalCache = .None
+			}
+			true
+		} else {
+			false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the production standard-encoder atomic-cache guard acquired for tests.
+pub fun JpegStdEncGlobalUnlockForTest() {
+	unsafe {
+		jpegStdEncGlobalLock.Store(false)
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Reports whether the production standard-encoder atomic cache has been populated.
+pub fun JpegStdEncGlobalCacheLoadedForTest() -> Bool {
+	unsafe {
+		match jpegStdEncGlobalCache {
+			.Some(_) => true
+			.None => false
+		}
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Calls the production standard-encoder atomic-cache path and verifies all four Huffman tables match the canonical build.
+pub fun JpegStdEncProductionTablesValidForTest() -> Bool {
+	JpegStdEncTablesValidForTest(JpegStdEncTablesGet())
 }
 
 struct JpegBitWriter {
