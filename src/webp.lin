@@ -725,7 +725,9 @@ fun Vp8lApplyInversePredictor(pixels: List[U32], width: I64, height: I64, sizeBi
 			let left = pixels[pos - 1]
 			let top = pixels[pos - width]
 			let topLeft = pixels[pos - width - 1]
-			let topRight = pixels[pos - width + 1]
+			// RFC 9649 Predictor transform: at the right edge the top-right neighbor is clamped
+			// to the pixel directly above the current pixel (never the current row's first pixel).
+			let topRight = if x + 1 < width { pixels[pos - width + 1] } else { top }
 			var pred: U32 = 0xFF000000 as U32
 			if mode == 0 {
 				pred = 0xFF000000 as U32

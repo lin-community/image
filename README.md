@@ -15,6 +15,7 @@ Zero external dependencies, zero FFI (`[pure]`), cross-target compatible (`nativ
   - **Decoder (`DecodeJpeg`)**: Parses `SOI`, `APP0`–`APP15`, `COM`, `DQT` (8-bit & 16-bit), `SOF0` (1-component grayscale and 3-component YCbCr 4:4:4, 4:2:2, 4:2:0, and general baseline sampling), `DHT`, `DRI`, `SOS`, and `EOI` with `0xFF 0x00` byte-stuffing, restart markers `RST0`–`RST7`, 8-bit fast-lookup + canonical Huffman decoding, zigzag de-ordering, dequantization, exact fixed-point 8×8 2D IDCT with reused per-image scratch buffers, and BT.601 YCbCr-to-RGB conversion.
   - **Encoder (`EncodeJpeg(img, quality)`)**: Quality-scaled ITU-T T.81 quantization tables (`1..100`), RGB-to-YCbCr conversion, fixed-point 8×8 FDCT with reusable buffers, zigzag + DC differential + AC RLE canonical Huffman encoding with standard ITU-T T.81 tables, emitting JFIF `SOI`/`APP0`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI`.
   - Progressive (`SOF2`, `SOF10`) and non-baseline spectral selection are rejected with explicit diagnostics.
+  - Malformed DHT tables (truncated headers/symbol lists, oversized symbol counts, empty tables, or oversubscribed canonical code lengths that would overflow the fast decode LUT) are rejected with explicit diagnostics; lazy zigzag/DCT tables use non-blocking `SpinLock.TryLock` initialization (safe under cooperative coroutines).
 - **WebP Lossless Codec (`src/webp.lin`, RFC 9649 / RIFF `WEBP` + `VP8L`)**:
   - **Decoder (`DecodeWebp`)**: RIFF `WEBP` container (`VP8L` and `VP8X` extended headers with metadata chunk skipping), `0x2F` VP8L header, all 4 VP8L transforms (**Predictor**, **Color**, **SubtractGreen**, **ColorIndexing/Palette**), LSB-first canonical Huffman decoding (simple 1–2 symbol codes, normal code-length-coded tables, and meta-prefix images), LZ77 backward references with 120-entry 2D distance mapping, and color cache.
   - **Encoder (`EncodeWebpLossless`)**: Emits RFC 9649 compliant RIFF `WEBP` + `VP8L` lossless streams using the SubtractGreen transform, LZ77 backward-reference matching, and length-limited canonical LSB-first Huffman coding with exact pixel-for-pixel lossless fidelity (including alpha).
@@ -25,7 +26,7 @@ This package is a **pure-Lin, zero-FFI** codec:
 
 - **JPEG**: Baseline DCT (`SOF0`) 8-bit, 1-component grayscale and 3-component YCbCr only. Progressive (`SOF2`), arithmetic coding, 12-bit precision, and CMYK/4-component streams are intentionally rejected with descriptive errors. For broader JPEG coverage use an FFI JPEG library package.
 - **WebP**: Lossless `VP8L` only (including `VP8X`, alpha, palette, predictor, color transforms, meta-prefix). Lossy `VP8 `, animated `ANIM`/`ANMF`, and reserved `VP8X` feature flags are rejected with descriptive errors. For lossy/animated WebP use an FFI WebP library package.
-- Both decoders enforce `MAX_IMAGE_DIMENSION` (16384) and `MAX_IMAGE_PIXELS` (64 MP) guards and return diagnostic strings instead of panicking on malformed/truncated input.
+- Both decoders enforce `MAX_IMAGE_DIMENSION` (16384) and `MAX_IMAGE_PIXELS` (64 MP) guards and return diagnostic strings instead of panicking on malformed/truncated input. VP8L Predictor transform edge columns follow RFC 9649 top-right clamping (`topRight = top` at the right edge).
 
 ## Installation
 
