@@ -1,5 +1,7 @@
 //! Pure-Lin Baseline JPEG (ITU-T T.81 / JFIF) decoder and encoder.
 
+import core.sync
+
 const JPEG_SOI: I64 = 0xD8
 const JPEG_EOI: I64 = 0xD9
 const JPEG_SOS: I64 = 0xDA
@@ -10,13 +12,51 @@ const JPEG_SOF1: I64 = 0xC1
 const JPEG_DHT: I64 = 0xC4
 
 // Zigzag index -> natural 8x8 index (row * 8 + col).
-fun JpegZigzagTable() -> List[I64] {
+fun BuildJpegZigzagTable() -> List[I64] {
 	[0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 }
 
+unsafe var jpegZigzagFlag: sync.OnceFlag = sync.OnceFlag.New()
+unsafe var jpegZigzagCache: ?List[I64] = .None
+
+fun JpegZigzagTable() -> List[I64] {
+	if !(unsafe { jpegZigzagFlag.IsDone() }) {
+		if unsafe { jpegZigzagFlag.TryBegin() } {
+			let tbl = BuildJpegZigzagTable()
+			unsafe {
+				jpegZigzagCache = .Some(tbl)
+				jpegZigzagFlag.Complete()
+			}
+		}
+	}
+	match unsafe { jpegZigzagCache } {
+		.Some(v) => v
+		.None => BuildJpegZigzagTable()
+	}
+}
+
 // 15-bit fixed-point cosine matrix: round(0.5 * C(u) * cos((2x+1)*u*pi/16) * 32768).
-fun JpegDctCosTable() -> List[I64] {
+fun BuildJpegDctCosTable() -> List[I64] {
 	[11585, 11585, 11585, 11585, 11585, 11585, 11585, 11585, 16069, 13623, 9102, 3196, -3196, -9102, -13623, -16069, 15137, 6270, -6270, -15137, -15137, -6270, 6270, 15137, 13623, -3196, -16069, -9102, 9102, 16069, 3196, -13623, 11585, -11585, -11585, 11585, 11585, -11585, -11585, 11585, 9102, -16069, 3196, 13623, -13623, -3196, 16069, -9102, 6270, -15137, 15137, -6270, -6270, 15137, -15137, 6270, 3196, -9102, 13623, -16069, 16069, -13623, 9102, -3196]
+}
+
+unsafe var jpegCosFlag: sync.OnceFlag = sync.OnceFlag.New()
+unsafe var jpegCosCache: ?List[I64] = .None
+
+fun JpegDctCosTable() -> List[I64] {
+	if !(unsafe { jpegCosFlag.IsDone() }) {
+		if unsafe { jpegCosFlag.TryBegin() } {
+			let tbl = BuildJpegDctCosTable()
+			unsafe {
+				jpegCosCache = .Some(tbl)
+				jpegCosFlag.Complete()
+			}
+		}
+	}
+	match unsafe { jpegCosCache } {
+		.Some(v) => v
+		.None => BuildJpegDctCosTable()
+	}
 }
 
 // ITU-T T.81 Annex K.1 standard luminance quantization table (natural order).
@@ -67,6 +107,8 @@ struct JpegHuffDec {
 	maxCode: List[I64]
 	valPtr: List[I64]
 	vals: List[I64]
+	fastSym: List[I64]
+	fastLen: List[I64]
 }
 
 fun EmptyJpegHuffDec() -> JpegHuffDec {
@@ -76,6 +118,8 @@ fun EmptyJpegHuffDec() -> JpegHuffDec {
 		maxCode: AllocZeroI64(17)
 		valPtr: AllocZeroI64(17)
 		vals: []
+		fastSym: AllocZeroI64(256)
+		fastLen: AllocZeroI64(256)
 	}
 }
 
@@ -83,6 +127,8 @@ fun BuildJpegHuffDec(counts: List[I64], vals: List[I64]) -> JpegHuffDec {
 	let minCode = AllocZeroI64(17)
 	let maxCode = AllocZeroI64(17)
 	let valPtr = AllocZeroI64(17)
+	let fastSym = AllocZeroI64(256)
+	let fastLen = AllocZeroI64(256)
 	var code: I64 = 0
 	var idx: I64 = 0
 	var bits: I64 = 1
@@ -95,7 +141,25 @@ fun BuildJpegHuffDec(counts: List[I64], vals: List[I64]) -> JpegHuffDec {
 		} else {
 			minCode[bits] = code
 			valPtr[bits] = idx
+			let baseIdx = idx
 			idx += c
+			// Build 8-bit fast lookup table for canonical codes up to 8 bits.
+			if bits <= 8 {
+				let shift = 8 - bits
+				let step = 1 << shift
+				var k: I64 = 0
+				for k < c {
+					let sym = vals[baseIdx + k]
+					let start = code + k << shift
+					var j: I64 = 0
+					for j < step {
+						fastSym[start + j] = sym
+						fastLen[start + j] = bits
+						j += 1
+					}
+					k += 1
+				}
+			}
 			code += c
 			maxCode[bits] = code - 1
 		}
@@ -108,6 +172,8 @@ fun BuildJpegHuffDec(counts: List[I64], vals: List[I64]) -> JpegHuffDec {
 		maxCode: maxCode
 		valPtr: valPtr
 		vals: vals
+		fastSym: fastSym
+		fastLen: fastLen
 	}
 }
 
@@ -161,26 +227,66 @@ fun JpegBrNextByte(br: ^JpegBitReader) -> I64 {
 	0
 }
 
+fun JpegBrEnsure(br: ^JpegBitReader, n: I64) {
+	for br.bitCount < n && br.marker == 0 && !br.eof {
+		let b = JpegBrNextByte(br)
+		if br.marker != 0 || br.eof { break }
+		// Keep only valid pending bits before appending the next byte.
+		let mask = (1 << br.bitCount) - 1
+		br.bitBuf = (br.bitBuf & mask) << 8 | b & 0xFF
+		br.bitCount += 8
+	}
+}
+
 fun JpegBrReadBit(br: ^JpegBitReader) -> I64 {
 	if br.bitCount == 0 {
-		br.bitBuf = JpegBrNextByte(br)
-		br.bitCount = 8
+		JpegBrEnsure(br, 1)
+		if br.bitCount == 0 { return 0 }
 	}
 	br.bitCount -= 1
 	br.bitBuf >> br.bitCount & 1
 }
 
 fun JpegBrReadBits(br: ^JpegBitReader, n: I64) -> I64 {
+	if n <= 0 { return 0 }
+	if n > 24 {
+		var val: I64 = 0
+		var i: I64 = 0
+		for i < n {
+			val = val << 1 | JpegBrReadBit(br)
+			i += 1
+		}
+		return val
+	}
+	JpegBrEnsure(br, n)
+	if br.bitCount >= n {
+		let shift = br.bitCount - n
+		let mask = (1 << n) - 1
+		let val = br.bitBuf >> shift & mask
+		br.bitCount -= n
+		return val
+	}
+	// Near EOF/marker: consume remaining buffered bits and zero-pad like bit-by-bit reads.
 	var val: I64 = 0
-	var i: I64 = 0
-	for i < n {
-		val = val << 1 | JpegBrReadBit(br)
-		i += 1
+	if br.bitCount > 0 {
+		let mask = (1 << br.bitCount) - 1
+		val = (br.bitBuf & mask) << n - br.bitCount
+		br.bitCount = 0
 	}
 	val
 }
 
 fun JpegBrDecodeHuff(br: ^JpegBitReader, tbl: JpegHuffDec) -> Result[I64, String] {
+	// 8-bit direct lookup for short canonical Huffman codes (the common case).
+	JpegBrEnsure(br, 8)
+	if br.bitCount >= 8 {
+		let peek = br.bitBuf >> br.bitCount - 8 & 0xFF
+		let fl = tbl.fastLen[peek]
+		if fl > 0 {
+			br.bitCount -= fl
+			return .Ok(tbl.fastSym[peek])
+		}
+	}
 	var code: I64 = 0
 	var bits: I64 = 1
 	for bits <= 16 {
@@ -234,8 +340,7 @@ fun JpegSignExtend(v: I64, bits: I64) -> I64 {
 	}
 }
 
-fun JpegIdct8x8(coeffs: List[I64], cosTbl: List[I64], outBlock: List[I64]) {
-	let tmp = AllocZeroI64(64)
+fun JpegIdct8x8(coeffs: List[I64], cosTbl: List[I64], outBlock: List[I64], tmp: List[I64]) {
 	var y: I64 = 0
 	for y < 8 {
 		let rowOff = y * 8
@@ -270,8 +375,7 @@ fun JpegIdct8x8(coeffs: List[I64], cosTbl: List[I64], outBlock: List[I64]) {
 	}
 }
 
-fun JpegFdct8x8(samples: List[I64], cosTbl: List[I64], outCoeffs: List[I64]) {
-	let tmp = AllocZeroI64(64)
+fun JpegFdct8x8(samples: List[I64], cosTbl: List[I64], outCoeffs: List[I64], tmp: List[I64]) {
 	var y: I64 = 0
 	for y < 8 {
 		let rowOff = y * 8
@@ -307,8 +411,12 @@ fun JpegFdct8x8(samples: List[I64], cosTbl: List[I64], outCoeffs: List[I64]) {
 	}
 }
 
-fun JpegDecodeBlock(br: ^JpegBitReader, dcTbl: JpegHuffDec, acTbl: JpegHuffDec, qtable: List[I64], zigzag: List[I64], cosTbl: List[I64], dcPred: I64, outBlock: List[I64]) -> Result[I64, String] {
-	let coeffs = AllocZeroI64(64)
+fun JpegDecodeBlock(br: ^JpegBitReader, dcTbl: JpegHuffDec, acTbl: JpegHuffDec, qtable: List[I64], zigzag: List[I64], cosTbl: List[I64], dcPred: I64, outBlock: List[I64], coeffs: List[I64], idctTmp: List[I64]) -> Result[I64, String] {
+	var zi: I64 = 0
+	for zi < 64 {
+		coeffs[zi] = 0
+		zi += 1
+	}
 	let dcSym = match JpegBrDecodeHuff(br, dcTbl) {
 		.Ok(v) => v
 		.Err(e) => return .Err(e)
@@ -347,7 +455,7 @@ fun JpegDecodeBlock(br: ^JpegBitReader, dcTbl: JpegHuffDec, acTbl: JpegHuffDec, 
 		k += 1
 	}
 
-	JpegIdct8x8(coeffs, cosTbl, outBlock)
+	JpegIdct8x8(coeffs, cosTbl, outBlock, idctTmp)
 	.Ok(newDc)
 }
 
@@ -619,6 +727,8 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 				cbIdx += 1
 			}
 			let blockBuf = AllocZeroI64(64)
+			let coeffsBuf = AllocZeroI64(64)
+			let idctTmp = AllocZeroI64(64)
 
 			var mcuIndex: I64 = 0
 			var expectedRst: I64 = 0
@@ -649,7 +759,7 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 						for by < comp.vSamp {
 							var bx: I64 = 0
 							for bx < comp.hSamp {
-								let nextDc = match JpegDecodeBlock(br, dcTables[comp.dcTableId], acTables[comp.acTableId], qtables[comp.qtId], zigzag, cosTbl, dcPreds[ci], blockBuf) {
+								let nextDc = match JpegDecodeBlock(br, dcTables[comp.dcTableId], acTables[comp.acTableId], qtables[comp.qtId], zigzag, cosTbl, dcPreds[ci], blockBuf, coeffsBuf, idctTmp) {
 									.Ok(v) => v
 									.Err(e) => return .Err(e)
 								}
@@ -868,11 +978,9 @@ fun JpegEmitDht(out: List[U8], tcTh: I64, bits: List[I64], vals: List[I64]) {
 	}
 }
 
-fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: List[I64], zigzag: List[I64], qtZigzag: List[I64], dcEnc: JpegHuffEnc, acEnc: JpegHuffEnc, dcPred: I64) -> I64 {
-	let coeffs = AllocZeroI64(64)
-	JpegFdct8x8(samples, cosTbl, coeffs)
+fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: List[I64], zigzag: List[I64], qtZigzag: List[I64], dcEnc: JpegHuffEnc, acEnc: JpegHuffEnc, dcPred: I64, coeffs: List[I64], qz: List[I64], dctTmp: List[I64]) -> I64 {
+	JpegFdct8x8(samples, cosTbl, coeffs, dctTmp)
 
-	let qz = AllocZeroI64(64)
 	var k: I64 = 0
 	for k < 64 {
 		qz[k] = JpegQuantizeDiv(coeffs[zigzag[k]], qtZigzag[k])
@@ -1018,6 +1126,9 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 	let yBlk = AllocZeroI64(64)
 	let cbBlk = AllocZeroI64(64)
 	let crBlk = AllocZeroI64(64)
+	let dctCoeffs = AllocZeroI64(64)
+	let dctQuant = AllocZeroI64(64)
+	let dctTmp = AllocZeroI64(64)
 	var dcY: I64 = 0
 	var dcCb: I64 = 0
 	var dcCr: I64 = 0
@@ -1048,9 +1159,9 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 				}
 				py += 1
 			}
-			dcY = JpegEncodeBlock(bw, yBlk, cosTbl, zigzag, qtLuma, dcLumaEnc, acLumaEnc, dcY)
-			dcCb = JpegEncodeBlock(bw, cbBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCb)
-			dcCr = JpegEncodeBlock(bw, crBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCr)
+			dcY = JpegEncodeBlock(bw, yBlk, cosTbl, zigzag, qtLuma, dcLumaEnc, acLumaEnc, dcY, dctCoeffs, dctQuant, dctTmp)
+			dcCb = JpegEncodeBlock(bw, cbBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCb, dctCoeffs, dctQuant, dctTmp)
+			dcCr = JpegEncodeBlock(bw, crBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCr, dctCoeffs, dctQuant, dctTmp)
 			bx += 8
 		}
 		by += 8

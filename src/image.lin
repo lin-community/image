@@ -140,6 +140,18 @@ def Image {
 		self.pixels.Len()
 	}
 
+	/// Returns the RGBA8 row stride in bytes (`width * 4`).
+
+	pub fun RowStride(self) -> I64 {
+		self.width * 4
+	}
+
+	/// Copies `src` over this image at `(dstX, dstY)` in place, clipping to bounds.
+
+	pub fun Blit(self, src: Image, dstX: I64, dstY: I64) {
+		Blit(self, src, dstX, dstY)
+	}
+
 	/// Returns a deep copy of this image.
 
 	pub fun Clone(self) -> Image {
@@ -254,18 +266,16 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 	if x < 0 || y < 0 || x + width > img.width || y + height > img.height {
 		return .Err("image: crop rectangle (${x}, ${y}, ${width}, ${height}) out of bounds for ${img.width}x${img.height}")
 	}
+	let src = img.pixels
+	let rowBytes = width * 4
 	let out: List[U8] = []
 	var dy: I64 = 0
 	for dy < height {
-		let srcRow = (y + dy) * img.width
-		var dx: I64 = 0
-		for dx < width {
-			let idx = (srcRow + x + dx) * 4
-			out.Push(img.pixels[idx])
-			out.Push(img.pixels[idx + 1])
-			out.Push(img.pixels[idx + 2])
-			out.Push(img.pixels[idx + 3])
-			dx += 1
+		var srcIdx = ((y + dy) * img.width + x) * 4
+		let rowEnd = srcIdx + rowBytes
+		for srcIdx < rowEnd {
+			out.Push(src[srcIdx])
+			srcIdx += 1
 		}
 		dy += 1
 	}
@@ -274,18 +284,19 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 
 /// Returns a horizontally mirrored copy of `img`.
 pub fun FlipHorizontal(img: Image) -> Image {
+	let src = img.pixels
+	let rowBytes = img.width * 4
 	let out: List[U8] = []
 	var y: I64 = 0
 	for y < img.height {
-		let rowStart = y * img.width
+		var srcIdx = y * rowBytes + rowBytes - 4
 		var x: I64 = 0
 		for x < img.width {
-			let srcX = img.width - 1 - x
-			let idx = (rowStart + srcX) * 4
-			out.Push(img.pixels[idx])
-			out.Push(img.pixels[idx + 1])
-			out.Push(img.pixels[idx + 2])
-			out.Push(img.pixels[idx + 3])
+			out.Push(src[srcIdx])
+			out.Push(src[srcIdx + 1])
+			out.Push(src[srcIdx + 2])
+			out.Push(src[srcIdx + 3])
+			srcIdx -= 4
 			x += 1
 		}
 		y += 1
@@ -295,23 +306,50 @@ pub fun FlipHorizontal(img: Image) -> Image {
 
 /// Returns a vertically mirrored copy of `img`.
 pub fun FlipVertical(img: Image) -> Image {
+	let src = img.pixels
+	let rowBytes = img.width * 4
 	let out: List[U8] = []
 	var y: I64 = 0
 	for y < img.height {
-		let srcY = img.height - 1 - y
-		let rowStart = srcY * img.width
-		var x: I64 = 0
-		for x < img.width {
-			let idx = (rowStart + x) * 4
-			out.Push(img.pixels[idx])
-			out.Push(img.pixels[idx + 1])
-			out.Push(img.pixels[idx + 2])
-			out.Push(img.pixels[idx + 3])
-			x += 1
+		let srcRowStart = (img.height - 1 - y) * rowBytes
+		let srcRowEnd = srcRowStart + rowBytes
+		var i = srcRowStart
+		for i < srcRowEnd {
+			out.Push(src[i])
+			i += 1
 		}
 		y += 1
 	}
 	Image{ width: img.width; height: img.height; pixels: out }
+}
+
+/// Copies `src` into `dst` at `(dstX, dstY)` in place, clipping to destination bounds.
+pub fun Blit(dst: Image, src: Image, dstX: I64, dstY: I64) {
+	if src.width <= 0 || src.height <= 0 || dst.width <= 0 || dst.height <= 0 {
+		return
+	}
+	let startX = if dstX < 0 { 0 } else { dstX }
+	let startY = if dstY < 0 { 0 } else { dstY }
+	let srcOffX = startX - dstX
+	let srcOffY = startY - dstY
+	let copyW = MinI64(src.width - srcOffX, dst.width - startX)
+	let copyH = MinI64(src.height - srcOffY, dst.height - startY)
+	if copyW <= 0 || copyH <= 0 { return }
+	let dstPixels = dst.pixels
+	let srcPixels = src.pixels
+	let copyBytes = copyW * 4
+	var y: I64 = 0
+	for y < copyH {
+		var srcIdx = ((srcOffY + y) * src.width + srcOffX) * 4
+		var dstIdx = ((startY + y) * dst.width + startX) * 4
+		var endSrc = srcIdx + copyBytes
+		for srcIdx < endSrc {
+			dstPixels[dstIdx] = srcPixels[srcIdx]
+			dstIdx += 1
+			srcIdx += 1
+		}
+		y += 1
+	}
 }
 
 /// Resizes `img` to `newWidth x newHeight` using nearest-neighbor sampling.
@@ -325,19 +363,26 @@ pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image
 	if newWidth > MAX_IMAGE_DIMENSION || newHeight > MAX_IMAGE_DIMENSION || newWidth * newHeight > MAX_IMAGE_PIXELS {
 		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
 	}
+	// Precompute horizontal source columns once; reused for every destination row.
+	let srcXMap: List[I64] = []
+	var dx: I64 = 0
+	for dx < newWidth {
+		srcXMap.Push(ClampI64(dx * img.width / newWidth, 0, img.width - 1))
+		dx += 1
+	}
+	let src = img.pixels
 	let out: List[U8] = []
 	var dy: I64 = 0
 	for dy < newHeight {
 		let sy = ClampI64(dy * img.height / newHeight, 0, img.height - 1)
 		let rowOff = sy * img.width
-		var dx: I64 = 0
+		dx = 0
 		for dx < newWidth {
-			let sx = ClampI64(dx * img.width / newWidth, 0, img.width - 1)
-			let idx = (rowOff + sx) * 4
-			out.Push(img.pixels[idx])
-			out.Push(img.pixels[idx + 1])
-			out.Push(img.pixels[idx + 2])
-			out.Push(img.pixels[idx + 3])
+			let idx = (rowOff + srcXMap[dx]) * 4
+			out.Push(src[idx])
+			out.Push(src[idx + 1])
+			out.Push(src[idx + 2])
+			out.Push(src[idx + 3])
 			dx += 1
 		}
 		dy += 1
@@ -358,6 +403,24 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 	}
 	let maxX16 = (img.width - 1) * 65536
 	let maxY16 = (img.height - 1) * 65536
+	let src = img.pixels
+	// Precompute horizontal sample coordinates and weights once.
+	let x0Map: List[I64] = []
+	let x1Map: List[I64] = []
+	let fxMap: List[I64] = []
+	var dx: I64 = 0
+	for dx < newWidth {
+		var sx16: I64 = 0
+		if img.width > 1 && newWidth > 1 {
+			sx16 = (2 * dx + 1) * img.width * 32768 / newWidth - 32768
+			sx16 = ClampI64(sx16, 0, maxX16)
+		}
+		let x0 = sx16 >> 16
+		x0Map.Push(x0)
+		x1Map.Push(if x0 + 1 < img.width { x0 + 1 } else { x0 })
+		fxMap.Push(sx16 & 0xFFFF)
+		dx += 1
+	}
 	let out: List[U8] = []
 	var dy: I64 = 0
 	for dy < newHeight {
@@ -369,37 +432,32 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 		let y0 = sy16 >> 16
 		let fy = sy16 & 0xFFFF
 		let y1 = if y0 + 1 < img.height { y0 + 1 } else { y0 }
+		let ify = 65536 - fy
 		let row0 = y0 * img.width
 		let row1 = y1 * img.width
-		var dx: I64 = 0
-		for dx < newWidth {
-			var sx16: I64 = 0
-			if img.width > 1 && newWidth > 1 {
-				sx16 = (2 * dx + 1) * img.width * 32768 / newWidth - 32768
-				sx16 = ClampI64(sx16, 0, maxX16)
-			}
-			let x0 = sx16 >> 16
-			let fx = sx16 & 0xFFFF
-			let x1 = if x0 + 1 < img.width { x0 + 1 } else { x0 }
+		var x: I64 = 0
+		for x < newWidth {
+			let x0 = x0Map[x]
+			let x1 = x1Map[x]
+			let fx = fxMap[x]
 			let ifx = 65536 - fx
-			let ify = 65536 - fy
 			let i00 = (row0 + x0) * 4
 			let i10 = (row0 + x1) * 4
 			let i01 = (row1 + x0) * 4
 			let i11 = (row1 + x1) * 4
 			var c: I64 = 0
 			for c < 4 {
-				let c00 = img.pixels[i00 + c] as I64
-				let c10 = img.pixels[i10 + c] as I64
-				let c01 = img.pixels[i01 + c] as I64
-				let c11 = img.pixels[i11 + c] as I64
+				let c00 = src[i00 + c] as I64
+				let c10 = src[i10 + c] as I64
+				let c01 = src[i01 + c] as I64
+				let c11 = src[i11 + c] as I64
 				let top8 = c00 * ifx + c10 * fx + 128 >> 8
 				let bot8 = c01 * ifx + c11 * fx + 128 >> 8
 				let v = top8 * ify + bot8 * fy + 8388608 >> 24
 				out.Push(ClampU8(v))
 				c += 1
 			}
-			dx += 1
+			x += 1
 		}
 		dy += 1
 	}
@@ -408,20 +466,22 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 
 /// Converts `img` to BT.601 grayscale (`R = G = B = luma`) while preserving the alpha channel.
 pub fun ToGrayscale(img: Image) -> Image {
+	let src = img.pixels
 	let count = img.width * img.height
 	let out: List[U8] = []
+	var idx: I64 = 0
 	var i: I64 = 0
 	for i < count {
-		let idx = i * 4
-		let r = img.pixels[idx] as I64
-		let g = img.pixels[idx + 1] as I64
-		let b = img.pixels[idx + 2] as I64
-		let a = img.pixels[idx + 3]
+		let r = src[idx] as I64
+		let g = src[idx + 1] as I64
+		let b = src[idx + 2] as I64
+		let a = src[idx + 3]
 		let luma = ClampU8(77 * r + 150 * g + 29 * b + 128 >> 8)
 		out.Push(luma)
 		out.Push(luma)
 		out.Push(luma)
 		out.Push(a)
+		idx += 4
 		i += 1
 	}
 	Image{ width: img.width; height: img.height; pixels: out }

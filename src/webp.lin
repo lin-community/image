@@ -1043,6 +1043,16 @@ pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
 			}
 			let flags = data[payloadStart] as I64
 			if flags & 0x02 != 0 { return .Err("webp: animated WebP is not supported") }
+			if flags & 0xC1 != 0 {
+				return .Err("webp: reserved VP8X feature flags set (0x${flags})")
+			}
+		}
+		// "ANIM" / "ANMF" animation chunks are explicitly unsupported.
+		if MatchFourCC(data, pos, 0x41 as U8, 0x4E as U8, 0x49 as U8, 0x4D as U8) {
+			return .Err("webp: animated WebP (ANIM chunk) is not supported")
+		}
+		if MatchFourCC(data, pos, 0x41 as U8, 0x4E as U8, 0x4D as U8, 0x46 as U8) {
+			return .Err("webp: animated WebP (ANMF frame) is not supported")
 		}
 		// "VP8 " lossy
 		if MatchFourCC(data, pos, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x20 as U8) {
