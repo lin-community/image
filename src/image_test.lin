@@ -1,0 +1,518 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun HexNibble(c: U8) -> I64 {
+	let v = c as I64
+	if v >= 48 && v <= 57 {
+		v - 48
+	} else if v >= 97 && v <= 102 {
+		v - 97 + 10
+	} else if v >= 65 && v <= 70 {
+		v - 65 + 10
+	} else {
+		-1
+	}
+}
+
+fun HexToBytes(hex: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i + 1 < hex.Len() {
+		let hi = HexNibble(hex.ByteAt(i))
+		let lo = HexNibble(hex.ByteAt(i + 1))
+		if hi >= 0 && lo >= 0 {
+			out.Push((hi << 4 | lo) as U8)
+		}
+		i += 2
+	}
+	out
+}
+
+fun MustOk[T](t: ^testing.Test, res: Result[T, String], label: String, fallback: T) -> T {
+	match res {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(label + " failed: " + e)
+			fallback
+		}
+	}
+}
+
+fun AssertIsErr[T](t: ^testing.Test, res: Result[T, String], label: String) {
+	match res {
+		.Ok(_) => t.Fail("expected error for " + label + ", got Ok")
+		.Err(_) => t.Assert(true)
+	}
+}
+
+fun AssertPixelEq(t: ^testing.Test, img: Image, x: I64, y: I64, expected: Color) {
+	match img.GetPixel(x, y) {
+		.Some(c) => {
+			t.Assert(c.Equals(expected))
+		}
+		.None => t.Fail("pixel (${x}, ${y}) out of bounds")
+	}
+}
+
+fun AssertPixelNear(t: ^testing.Test, img: Image, x: I64, y: I64, er: I64, eg: I64, eb: I64, tol: I64) {
+	match img.GetPixel(x, y) {
+		.Some(c) => {
+			let dr = AbsI64(c.r as I64 - er)
+			let dg = AbsI64(c.g as I64 - eg)
+			let db = AbsI64(c.b as I64 - eb)
+			t.Assert(dr <= tol && dg <= tol && db <= tol && c.a == 255 as U8)
+		}
+		.None => t.Fail("pixel (${x}, ${y}) out of bounds")
+	}
+}
+
+fun AssertImagesExact(t: ^testing.Test, a: Image, b: Image) {
+	t.Equal(a.width, b.width)
+	t.Equal(a.height, b.height)
+	t.Equal(a.pixels.Len(), b.pixels.Len())
+	var i: I64 = 0
+	for i < a.pixels.Len() {
+		if a.pixels[i] != b.pixels[i] {
+			t.Fail("pixel byte mismatch at index ${i}: got ${a.pixels[i]}, expected ${b.pixels[i]}")
+			return
+		}
+		i += 1
+	}
+}
+
+// Computes RGB mean squared error scaled by 100 (integer fixed-point MSE * 100).
+// PSNR >= 30 dB corresponds to MSE <= 65.025 (scaled <= 6502); PSNR >= 35 dB corresponds to MSE <= 20.56 (scaled <= 2056).
+fun ComputeRgbMseX100(a: Image, b: Image) -> I64 {
+	let n = a.width * a.height
+	var sumSq: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let off = i * 4
+		let dr = a.pixels[off] as I64 - b.pixels[off] as I64
+		let dg = a.pixels[off + 1] as I64 - b.pixels[off + 1] as I64
+		let db = a.pixels[off + 2] as I64 - b.pixels[off + 2] as I64
+		sumSq += dr * dr + dg * dg + db * db
+		i += 1
+	}
+	sumSq * 100 / (n * 3)
+}
+
+@Test
+fun TestPixelBufferAndTransforms(t: ^testing.Test) {
+	let empty = Image.New(4, 3)
+	t.Equal(empty.width, 4)
+	t.Equal(empty.height, 3)
+	t.Equal(empty.ByteLen(), 48)
+	AssertPixelEq(t, empty, 0, 0, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 0 as U8))
+	t.Assert(match empty.GetPixel(-1, 0) {
+		.None => true
+		.Some(_) => false
+	})
+	t.Assert(match empty.GetPixel(4, 0) {
+		.None => true
+		.Some(_) => false
+	})
+	empty.SetPixel(4, 0, Color.Rgb(1 as U8, 2 as U8, 3 as U8))
+	AssertPixelEq(t, empty, 0, 0, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 0 as U8))
+
+	// Paint distinct pixels and verify SetPixel / GetPixel / Crop / Flip / Grayscale.
+	let img = Image.New(4, 3)
+	var y: I64 = 0
+	for y < 3 {
+		var x: I64 = 0
+		for x < 4 {
+			img.SetPixel(x, y, Color.Rgba((x * 60) as U8, (y * 80) as U8, ((x + y) * 30) as U8, (150 + x * 20) as U8))
+			x += 1
+		}
+		y += 1
+	}
+	AssertPixelEq(t, img, 2, 1, Color.Rgba(120 as U8, 80 as U8, 90 as U8, 190 as U8))
+
+	// Crop [1..3, 1..3) -> 2x2
+	let cropped = MustOk(t, img.Crop(1, 1, 2, 2), "Crop", empty)
+	t.Equal(cropped.width, 2)
+	t.Equal(cropped.height, 2)
+	AssertPixelEq(t, cropped, 0, 0, Color.Rgba(60 as U8, 80 as U8, 60 as U8, 170 as U8))
+	AssertPixelEq(t, cropped, 1, 1, Color.Rgba(120 as U8, 160 as U8, 120 as U8, 190 as U8))
+	AssertIsErr(t, img.Crop(3, 0, 2, 2), "crop out of bounds")
+	AssertIsErr(t, img.Crop(0, 0, 0, 2), "crop zero width")
+
+	// FlipHorizontal & double flip identity
+	let fh = img.FlipHorizontal()
+	AssertPixelEq(t, fh, 0, 0, Color.Rgba(180 as U8, 0 as U8, 90 as U8, 210 as U8))
+	AssertPixelEq(t, fh, 3, 0, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 150 as U8))
+	AssertImagesExact(t, fh.FlipHorizontal(), img)
+
+	// FlipVertical & double flip identity
+	let fv = img.FlipVertical()
+	AssertPixelEq(t, fv, 0, 0, Color.Rgba(0 as U8, 160 as U8, 60 as U8, 150 as U8))
+	AssertPixelEq(t, fv, 0, 2, Color.Rgba(0 as U8, 0 as U8, 0 as U8, 150 as U8))
+	AssertImagesExact(t, fv.FlipVertical(), img)
+
+	// ResizeNearest (2x2 -> 4x4)
+	let small = Image.New(2, 2)
+	small.SetPixel(0, 0, Color.Rgb(255 as U8, 0 as U8, 0 as U8))
+	small.SetPixel(1, 0, Color.Rgb(0 as U8, 255 as U8, 0 as U8))
+	small.SetPixel(0, 1, Color.Rgb(0 as U8, 0 as U8, 255 as U8))
+	small.SetPixel(1, 1, Color.Rgb(255 as U8, 255 as U8, 255 as U8))
+	let rn = MustOk(t, small.ResizeNearest(4, 4), "ResizeNearest", empty)
+	t.Equal(rn.width, 4)
+	t.Equal(rn.height, 4)
+	AssertPixelEq(t, rn, 0, 0, Color.Rgb(255 as U8, 0 as U8, 0 as U8))
+	AssertPixelEq(t, rn, 1, 1, Color.Rgb(255 as U8, 0 as U8, 0 as U8))
+	AssertPixelEq(t, rn, 2, 0, Color.Rgb(0 as U8, 255 as U8, 0 as U8))
+	AssertPixelEq(t, rn, 3, 3, Color.Rgb(255 as U8, 255 as U8, 255 as U8))
+	AssertIsErr(t, small.ResizeNearest(0, 4), "ResizeNearest zero")
+
+	// ResizeBilinear preserves constant color and smoothly interpolates gradients
+	let solid = Image.Filled(4, 4, Color.Rgba(42 as U8, 128 as U8, 200 as U8, 180 as U8))
+	let rbSolid = MustOk(t, solid.ResizeBilinear(7, 5), "ResizeBilinear solid", empty)
+	t.Equal(rbSolid.width, 7)
+	t.Equal(rbSolid.height, 5)
+	AssertPixelEq(t, rbSolid, 0, 0, Color.Rgba(42 as U8, 128 as U8, 200 as U8, 180 as U8))
+	AssertPixelEq(t, rbSolid, 3, 2, Color.Rgba(42 as U8, 128 as U8, 200 as U8, 180 as U8))
+	AssertPixelEq(t, rbSolid, 6, 4, Color.Rgba(42 as U8, 128 as U8, 200 as U8, 180 as U8))
+
+	let grad2 = Image.New(2, 1)
+	grad2.SetPixel(0, 0, Color.Rgb(0 as U8, 0 as U8, 0 as U8))
+	grad2.SetPixel(1, 0, Color.Rgb(200 as U8, 100 as U8, 50 as U8))
+	let rbGrad = MustOk(t, grad2.ResizeBilinear(3, 1), "ResizeBilinear grad", empty)
+	AssertPixelNear(t, rbGrad, 1, 0, 100, 50, 25, 1)
+
+	// ToGrayscale preserves alpha
+	let gray = solid.ToGrayscale()
+	// (77*42 + 150*128 + 29*200 + 128) >> 8 = (3234 + 19200 + 5800 + 128) >> 8 = 28362 >> 8 = 110
+	AssertPixelEq(t, gray, 0, 0, Color.Rgba(110 as U8, 110 as U8, 110 as U8, 180 as U8))
+}
+
+@Test
+fun TestFormatDetection(t: ^testing.Test) {
+	let jpgSig: List[U8] = [0xFF as U8, 0xD8 as U8, 0xFF as U8, 0xE0 as U8]
+	let webpSig: List[U8] = [0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8, 0x10 as U8, 0x00 as U8, 0x00 as U8, 0x00 as U8, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8]
+	let pngSig: List[U8] = [0x89 as U8, 0x50 as U8, 0x4E as U8, 0x47 as U8]
+	let empty: List[U8] = []
+
+	t.Assert(DetectFormat(jpgSig) == .Jpeg)
+	t.Assert(DetectFormat(webpSig) == .Webp)
+	t.Assert(DetectFormat(pngSig) == .Unknown)
+	t.Assert(DetectFormat(empty) == .Unknown)
+	t.Equal(ImageFormat.Jpeg.Name(), "JPEG")
+	t.Equal(ImageFormat.Webp.Name(), "WebP")
+	t.Equal(ImageFormat.Unknown.Name(), "Unknown")
+}
+
+@Test
+fun TestDecodeExternalJpeg420Golden(t: ^testing.Test) {
+	// 16x16 4:2:0 YCbCr Baseline JPEG generated by Go stdlib image/jpeg (quality=90).
+	let hex = "ffd8ffdb0084000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b101610111314151515" + "0c0f1718161418121415140103040405040509050509140d0b0d14141414141414141414141414141414141414141414141414141414141414141414" + "14141414141414141414141414141414ffc00011080010001003012200021101031101ffc401a2000001050101010101010000000000000000010203" + "0405060708090a0b100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f0243362" + "7282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788" + "898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3" + "f4f5f6f7f8f9fa0100030101010101010101010000000000000102030405060708090a0b110002010204040304070504040001027700010203110405" + "2131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a53" + "5455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2" + "c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00f8ff00c17f087fd5fee3f4" + "af79f05fc21ff57fb8fd2bd8fc17f087fd5fee3f4af79f05fc21ff0057fb8fd28c1e336d43c3cf10fe0f7cffd9"
+	let bytes = HexToBytes(hex)
+	t.Assert(DetectFormat(bytes) == .Jpeg)
+	let img = MustOk(t, Decode(bytes), "Decode external 4:2:0 JPEG", Image.New(1, 1))
+	t.Equal(img.width, 16)
+	t.Equal(img.height, 16)
+	// Reference pixels verified against Go image/jpeg and Apple ImageIO (allowing minor chroma upsampling tolerance <= 10).
+	AssertPixelNear(t, img, 0, 0, 0, 0, 0, 10)
+	AssertPixelNear(t, img, 15, 0, 226, 6, 119, 12)
+	AssertPixelNear(t, img, 0, 15, 14, 234, 121, 12)
+	AssertPixelNear(t, img, 15, 15, 240, 240, 240, 10)
+	AssertPixelNear(t, img, 8, 8, 128, 128, 128, 10)
+}
+
+@Test
+fun TestDecodeExternalJpegGrayscaleGolden(t: ^testing.Test) {
+	// 12x10 1-component Grayscale Baseline JPEG generated by Go stdlib image/jpeg (quality=92).
+	let hex = "ffd8ffdb008400030202020202030202020303030304060404040404080606050609080a0a090809090a0c0f0c0a0b0e0b09090d110d0e0f10101110" + "0a0c12131210130f1010100103030304030408040408100b090b10101010101010101010101010101010101010101010101010101010101010101010" + "10101010101010101010101010101010ffc0000b08000a000c01011100ffc400d2000001050101010101010000000000000000010203040506070809" + "0a0b100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a1617" + "18191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495" + "969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9" + "faffda0008010100003f00a1fb24fecedff1e5fe83fddfe1ad3f8abfb7e78dbc11e38d43c1bfb3cf85fe1ff88fc21a2f97669adea105e5dff68dd040" + "6792168a685042ae4c4a40915fca322c8c92285f6f8ad6d7fe1963e2c7fa345ff24ffc41fc03fe81d3d7c25f0dad6d7fe112b4ff00468bfef81e82bf" + "ffd9"
+	let bytes = HexToBytes(hex)
+	let img = MustOk(t, DecodeJpeg(bytes), "Decode external grayscale JPEG", Image.New(1, 1))
+	t.Equal(img.width, 12)
+	t.Equal(img.height, 10)
+	AssertPixelNear(t, img, 0, 0, 0, 0, 0, 3)
+	AssertPixelNear(t, img, 11, 0, 222, 222, 222, 3)
+	AssertPixelNear(t, img, 0, 9, 135, 135, 135, 3)
+	AssertPixelNear(t, img, 11, 9, 99, 99, 99, 3)
+	AssertPixelNear(t, img, 6, 5, 195, 195, 195, 3)
+}
+
+@Test
+fun TestDecodeExternalJpeg422Dri16BitDqtGolden(t: ^testing.Test) {
+	// 32x16 4:2:2 Baseline JPEG with DRI=1 (RST0, RST1, RST2) and 16-bit DQT, verified against Apple ImageIO.
+	let hex = "ffd8ffe000104a46494600010100000100010000ffdb0083100008000800080008000800080008000800080008000800080008000800080008000800" + "080008000800080008000800080008000800080008000800080008000800080008000800080008000800080008000800080008000800080008000800" + "080008000800080008000800080008000800080008000800080008000800080008ffc00011080010002003012100021100031100ffc4001f00000105" + "01010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d0102030004110512213141061351" + "6107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a63" + "6465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2" + "d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffdd00040001ffda000c03010002000300003f00f3fafa028aecabffd02b97ae" + "ca8affd1f50ae0eb97ae5ebfffd2f2fafaaab7ab06bfffd9"
+	let bytes = HexToBytes(hex)
+	let img = MustOk(t, DecodeJpeg(bytes), "Decode 4:2:2 DRI 16-bit DQT JPEG", Image.New(1, 1))
+	t.Equal(img.width, 32)
+	t.Equal(img.height, 16)
+	AssertPixelNear(t, img, 0, 0, 134, 28, 64, 2)
+	AssertPixelNear(t, img, 10, 0, 255, 157, 192, 2)
+	AssertPixelNear(t, img, 31, 0, 88, 71, 177, 2)
+	AssertPixelNear(t, img, 0, 15, 152, 250, 137, 2)
+	AssertPixelNear(t, img, 20, 8, 6, 59, 101, 2)
+	AssertPixelNear(t, img, 31, 15, 176, 229, 255, 2)
+}
+
+@Test
+fun TestDecodeExternalWebpPaletteGolden(t: ^testing.Test) {
+	// 8x6 WebP VP8L with ColorIndexing (4-color 2-bit packed palette + alpha), verified against Apple libwebp.
+	let hex = "5249464656020000574542505650384c4a0200002f074001101fe0019224419224498a88888888888888888888888888888888888888888888888888" + "888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888" + "888888888888888888888888888888888888888888888888888888888888888888888888888888888888000000000000000000000000f00049922049" + "922445444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444" + "444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444" + "444444444444444444447880244990244992222222222222222222222222222222222222222222222222222222222222222222222222222222222222" + "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222" + "22222222222222222222222222222222222222222222222222223c409224489224491111111111111111111111111111111111111111111111111111" + "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111" + "11111111111111111111111111111111111111111111111111111111111111111111111111111111111181b743f15f250405e002d50250304112886f" + "9047f43f3213"
+	let bytes = HexToBytes(hex)
+	t.Assert(DetectFormat(bytes) == .Webp)
+	let img = MustOk(t, Decode(bytes), "Decode WebP palette golden", Image.New(1, 1))
+	t.Equal(img.width, 8)
+	t.Equal(img.height, 6)
+	let pal: List[Color] = [Color.Rgba(220 as U8, 30 as U8, 40 as U8, 255 as U8), Color.Rgba(30 as U8, 200 as U8, 50 as U8, 255 as U8), Color.Rgba(40 as U8, 60 as U8, 230 as U8, 255 as U8), Color.Rgba(240 as U8, 220 as U8, 10 as U8, 128 as U8)]
+	let evenRow: List[I64] = [0, 1, 2, 3, 3, 2, 1, 0]
+	let oddRow: List[I64] = [3, 2, 1, 0, 0, 1, 2, 3]
+	var y: I64 = 0
+	for y < 6 {
+		var x: I64 = 0
+		for x < 8 {
+			let idx = if y % 2 == 0 { evenRow[x] } else { oddRow[x] }
+			AssertPixelEq(t, img, x, y, pal[idx])
+			x += 1
+		}
+		y += 1
+	}
+}
+
+@Test
+fun TestDecodeExternalWebpPredColorCacheLz77Golden(t: ^testing.Test) {
+	// 8x8 WebP VP8L combining Predictor (modes 7,11,12,13) + Color Transform + SubtractGreen
+	// + Color Cache (bits=4) + LZ77 2D distance, verified against Apple libwebp.
+	let hex = "5249464608050000574542505650384cfc0400002f07c00100010f902409922449524444444444444444444444444444444444444444444444444444" + "444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444" + "44444444444444444444444444444444444444444444444444444444444444444444444444444444440400000000000000000000004044ff031c1a06" + "76e0019224419224498a8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888" + "888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888" + "8888888888888888888888888888888888000000000000000000000000f0004992204992244544444444444444444444444444444444444444444444" + "444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444" + "444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444788024499024499222222222222222" + "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222" + "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222" + "22fa1f180804300f2f1f1008080010957880244990244992222222222222222222222222222222222222222222222222222222222222222222222222" + "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222" + "222222222222222222222222323333333333333333333333333333333333333333333333333333333333333333333333333333333d40922448922449" + "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111" + "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111" + "11111111111111111e204912244992a48888888888888888888888888888888888888888888888888888888888888888888888888888888888888888" + "888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888" + "8888888888888888888888888888888888888888888888080f9024099224495244444444444444444444444444444444444444444444444444444444" + "444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444" + "4444444444444444444444444444444444444444444444444444444444444444444444444444448407489204499224495555555555555555555555d5" + "cccccccccccccc0c0580160018f913e0fb77600c64809f3f7fe2cc8e0220dcef017cfa740bdc02b7c02d700bdc023f7fe26c1f01000000007cf800f9" + "fb02f0fdfbf75be016f8fe7d0f293ec02d7009160ee0e7cf9f38db4700b7c0f7efdfbf03"
+	let bytes = HexToBytes(hex)
+	let img = MustOk(t, DecodeWebp(bytes), "Decode WebP pred+color+sg+cache+lz77 golden", Image.New(1, 1))
+	t.Equal(img.width, 8)
+	t.Equal(img.height, 8)
+	var y: I64 = 0
+	for y < 8 {
+		let srcY = if y >= 6 { y - 2 } else { y }
+		var x: I64 = 0
+		for x < 8 {
+			let er = (40 + x * 25 + srcY * 5 & 0xFF) as U8
+			let eg = (20 + srcY * 28 + x * 3 & 0xFF) as U8
+			let eb = (100 + x * 10 - srcY * 8 & 0xFF) as U8
+			AssertPixelEq(t, img, x, y, Color.Rgba(er, eg, eb, 255 as U8))
+			x += 1
+		}
+		y += 1
+	}
+}
+
+@Test
+fun TestDecodeExternalWebpVp8xMetaPrefixGolden(t: ^testing.Test) {
+	// 8x4 WebP VP8X + odd-length EXIF + Meta-Prefix (2 Huffman groups) + alpha, verified against Apple libwebp.
+	let hex = "524946464a00000057454250565038580a000000180000000700000300004558494609000000546573744578696621005650384c1a0000002f07c000" + "10840988e87f58992a54abc8713cf8ead7a3ffa1a505"
+	let bytes = HexToBytes(hex)
+	let img = MustOk(t, DecodeWebp(bytes), "Decode WebP VP8X meta-prefix golden", Image.New(1, 1))
+	t.Equal(img.width, 8)
+	t.Equal(img.height, 4)
+	var y: I64 = 0
+	for y < 4 {
+		var x: I64 = 0
+		for x < 8 {
+			if x < 4 {
+				AssertPixelEq(t, img, x, y, Color.Rgba(10 as U8, 50 as U8, 90 as U8, 200 as U8))
+			} else {
+				let g = if x + y & 1 == 0 { 120 as U8 } else { 240 as U8 }
+				AssertPixelEq(t, img, x, y, Color.Rgba(250 as U8, g, 30 as U8, 255 as U8))
+			}
+			x += 1
+		}
+		y += 1
+	}
+}
+
+@Test
+fun TestJpegEncodeDecodeRoundTripAndPsnr(t: ^testing.Test) {
+	// 24x16 smooth color gradient + blocks (tests multiple MCUs & quality scaling).
+	let img = Image.New(24, 16)
+	var y: I64 = 0
+	for y < 16 {
+		var x: I64 = 0
+		for x < 24 {
+			let r = ClampU8(20 + x * 9)
+			let g = ClampU8(30 + y * 13)
+			let b = ClampU8(220 - x * 6 + y * 3)
+			img.SetPixel(x, y, Color.Rgb(r, g, b))
+			x += 1
+		}
+		y += 1
+	}
+
+	let q50 = MustOk(t, EncodeJpeg(img, 50), "EncodeJpeg q50", [])
+	let q85 = MustOk(t, EncodeJpeg(img, 85), "EncodeJpeg q85", [])
+	let q95 = MustOk(t, EncodeJpeg(img, 95), "EncodeJpeg q95", [])
+
+	// Verify JFIF SOI & EOI markers and format detection.
+	t.Assert(DetectFormat(q85) == .Jpeg)
+	t.Equal(q85[q85.Len() - 2], 0xFF as U8)
+	t.Equal(q85[q85.Len() - 1], 0xD9 as U8)
+
+	let dec50 = MustOk(t, DecodeJpeg(q50), "DecodeJpeg q50", Image.New(1, 1))
+	let dec85 = MustOk(t, Decode(q85), "Decode q85", Image.New(1, 1))
+	let dec95 = MustOk(t, DecodeJpeg(q95), "DecodeJpeg q95", Image.New(1, 1))
+
+	t.Equal(dec85.width, 24)
+	t.Equal(dec85.height, 16)
+
+	let mse50 = ComputeRgbMseX100(img, dec50)
+	let mse85 = ComputeRgbMseX100(img, dec85)
+	let mse95 = ComputeRgbMseX100(img, dec95)
+
+	// Quality 85 must achieve PSNR > 35 dB (MSE * 100 < 2056); Quality 95 must achieve PSNR > 40 dB (MSE * 100 < 650).
+	t.Assert(mse85 < 2056)
+	t.Assert(mse95 < 650)
+	t.Assert(mse95 <= mse50)
+
+	// Non-multiple-of-8 odd dimensions (17x13) round-trip.
+	let odd = Image.New(17, 13)
+	var oy: I64 = 0
+	for oy < 13 {
+		var ox: I64 = 0
+		for ox < 17 {
+			odd.SetPixel(ox, oy, Color.Rgb((ox * 15) as U8, (oy * 19) as U8, ((ox + oy) * 8) as U8))
+			ox += 1
+		}
+		oy += 1
+	}
+	let oddJpg = MustOk(t, EncodeJpeg(odd, 90), "EncodeJpeg 17x13", [])
+	let oddDec = MustOk(t, DecodeJpeg(oddJpg), "DecodeJpeg 17x13", Image.New(1, 1))
+	t.Equal(oddDec.width, 17)
+	t.Equal(oddDec.height, 13)
+	t.Assert(ComputeRgbMseX100(odd, oddDec) < 2056)
+}
+
+@Test
+fun TestWebpLosslessRoundTripExactZeroDiff(t: ^testing.Test) {
+	// 1. 1x1 single pixel with alpha
+	let one = Image.Filled(1, 1, Color.Rgba(123 as U8, 45 as U8, 67 as U8, 89 as U8))
+	let enc1 = MustOk(t, EncodeWebpLossless(one), "EncodeWebp 1x1", [])
+	t.Assert(DetectFormat(enc1) == .Webp)
+	let dec1 = MustOk(t, Decode(enc1), "DecodeWebp 1x1", Image.New(1, 1))
+	AssertImagesExact(t, dec1, one)
+
+	// 2. 8x8 solid color (1-symbol simple Huffman + RLE LZ77)
+	let solid = Image.Filled(8, 8, Color.Rgba(200 as U8, 100 as U8, 50 as U8, 255 as U8))
+	let encSolid = MustOk(t, EncodeWebpLossless(solid), "EncodeWebp solid", [])
+	let decSolid = MustOk(t, DecodeWebp(encSolid), "DecodeWebp solid", Image.New(1, 1))
+	AssertImagesExact(t, decSolid, solid)
+
+	// 3. 8x8 two-color checkerboard (2-symbol simple Huffman + 2D LZ77)
+	let checker = Image.New(8, 8)
+	var cy: I64 = 0
+	for cy < 8 {
+		var cx: I64 = 0
+		for cx < 8 {
+			let col = if cx + cy & 1 == 0 { Color.Rgba(255 as U8, 0 as U8, 128 as U8, 255 as U8) } else { Color.Rgba(0 as U8, 255 as U8, 64 as U8, 128 as U8) }
+			checker.SetPixel(cx, cy, col)
+			cx += 1
+		}
+		cy += 1
+	}
+	let encChecker = MustOk(t, EncodeWebpLossless(checker), "EncodeWebp checker", [])
+	let decChecker = MustOk(t, DecodeWebp(encChecker), "DecodeWebp checker", Image.New(1, 1))
+	AssertImagesExact(t, decChecker, checker)
+
+	// 4. 17x13 rich RGBA gradient with varying alpha (normal canonical Huffman + RLE code lengths)
+	let grad = Image.New(17, 13)
+	var gy: I64 = 0
+	for gy < 13 {
+		var gx: I64 = 0
+		for gx < 17 {
+			let r = (gx * 15 + gy * 7 & 0xFF) as U8
+			let g = (gy * 19 + gx * 3 & 0xFF) as U8
+			let b = (255 - gx * 11 + gy * 5 & 0xFF) as U8
+			let a = (128 + gx * 7 & 0xFF) as U8
+			grad.SetPixel(gx, gy, Color.Rgba(r, g, b, a))
+			gx += 1
+		}
+		gy += 1
+	}
+	let encGrad = MustOk(t, EncodeWebpLossless(grad), "EncodeWebp 17x13 grad", [])
+	let decGrad = MustOk(t, DecodeWebp(encGrad), "DecodeWebp 17x13 grad", Image.New(1, 1))
+	AssertImagesExact(t, decGrad, grad)
+
+	// 5. 32x24 repetitive sprite/band pattern (exercises LZ77 compression + verifies size < raw)
+	let pattern = Image.New(32, 24)
+	var py: I64 = 0
+	for py < 24 {
+		var px: I64 = 0
+		for px < 32 {
+			let band = py / 4 % 3
+			let stripe = px / 4 % 4
+			let r = (band * 80 + stripe * 20) as U8
+			let g = (40 + stripe * 50) as U8
+			let b = (200 - band * 60) as U8
+			pattern.SetPixel(px, py, Color.Rgba(r, g, b, 255 as U8))
+			px += 1
+		}
+		py += 1
+	}
+	let encPat = MustOk(t, EncodeWebpLossless(pattern), "EncodeWebp 32x24 pattern", [])
+	t.Assert(encPat.Len() < pattern.ByteLen() / 4)
+	let decPat = MustOk(t, DecodeWebp(encPat), "DecodeWebp 32x24 pattern", Image.New(1, 1))
+	AssertImagesExact(t, decPat, pattern)
+
+	// 6. 32x24 skewed-histogram RGBA image (exercises >8-bit canonical Huffman trie decoding + alpha)
+	let skewed = Image.New(32, 24)
+	var state: U64 = 0x123456789ABCDEF0 as U64
+	var sy: I64 = 0
+	for sy < 24 {
+		var sx: I64 = 0
+		for sx < 32 {
+			if sy < 12 && sx < 16 {
+				skewed.SetPixel(sx, sy, Color.Rgba(40 as U8, 120 as U8, 200 as U8, 255 as U8))
+			} else {
+				state = state * 6364136223846793005 as U64 + 1442695040888963407 as U64
+				let r = (state >> 24 as U64 & 0xFF as U64) as U8
+				let g = (state >> 32 as U64 & 0xFF as U64) as U8
+				let b = (state >> 40 as U64 & 0xFF as U64) as U8
+				let a = if (sx + sy) % 5 == 0 { (state >> 48 as U64 & 0xFF as U64) as U8 } else { 255 as U8 }
+				skewed.SetPixel(sx, sy, Color.Rgba(r, g, b, a))
+			}
+			sx += 1
+		}
+		sy += 1
+	}
+	let encSkew = MustOk(t, EncodeWebpLossless(skewed), "EncodeWebp 32x24 skewed", [])
+	let decSkew = MustOk(t, DecodeWebp(encSkew), "DecodeWebp 32x24 skewed", Image.New(1, 1))
+	AssertImagesExact(t, decSkew, skewed)
+}
+
+@Test
+fun TestMalformedAndTruncatedInputsRejected(t: ^testing.Test) {
+	let empty: List[U8] = []
+	AssertIsErr(t, Decode(empty), "Decode empty")
+	AssertIsErr(t, DecodeJpeg(empty), "DecodeJpeg empty")
+	AssertIsErr(t, DecodeWebp(empty), "DecodeWebp empty")
+
+	// Truncated JPEG SOI only
+	AssertIsErr(t, DecodeJpeg([0xFF as U8, 0xD8 as U8]), "JPEG SOI only")
+	AssertIsErr(t, DecodeJpeg([0xFF as U8, 0xD8 as U8, 0xFF as U8, 0xD9 as U8]), "JPEG SOI+EOI without SOS")
+	// Progressive JPEG SOF2 rejected cleanly
+	let sof2 = HexToBytes("ffd8ffc2000b080008000801011100ffd9")
+	AssertIsErr(t, DecodeJpeg(sof2), "JPEG progressive SOF2")
+	// Truncated DQT
+	let badDqt = HexToBytes("ffd8ffdb00100001020304")
+	AssertIsErr(t, DecodeJpeg(badDqt), "JPEG truncated DQT")
+
+	// Malformed WebP headers
+	AssertIsErr(t, DecodeWebp(HexToBytes("524946460400000057454250")), "WebP no VP8L chunk")
+	// Bad RIFF length exceeding buffer
+	AssertIsErr(t, DecodeWebp(HexToBytes("52494646ff000000574542505650384c050000002f00000000")), "WebP bad RIFF size")
+	// Lossy VP8 chunk rejected cleanly
+	AssertIsErr(t, DecodeWebp(HexToBytes("524946461000000057454250565038200400000000000000")), "WebP lossy VP8")
+	// Bad VP8L signature (0x2E instead of 0x2F)
+	AssertIsErr(t, DecodeWebp(HexToBytes("5249464611000000574542505650384c050000002e0000000000")), "WebP bad VP8L sig")
+	// Non-zero VP8L version bits
+	AssertIsErr(t, DecodeWebp(HexToBytes("5249464611000000574542505650384c050000002f000000e000")), "WebP non-zero version")
+	// Animated VP8X rejected cleanly
+	AssertIsErr(t, DecodeWebp(HexToBytes("524946461600000057454250565038580a00000002000000070000070000")), "WebP animated VP8X")
+
+	// Invalid encode image
+	let badImg = Image{ width: 4; height: 4; pixels: [0 as U8] }
+	AssertIsErr(t, EncodeJpeg(badImg, 85), "EncodeJpeg mismatched pixels")
+	AssertIsErr(t, EncodeWebpLossless(badImg), "EncodeWebp mismatched pixels")
+	AssertIsErr(t, EncodeJpeg(Image.New(0, 4), 85), "EncodeJpeg zero width")
+	AssertIsErr(t, EncodeWebpLossless(Image.New(4, 0)), "EncodeWebp zero height")
+}

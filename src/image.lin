@@ -1,0 +1,541 @@
+//! Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec
+//! and RGBA8 pixel buffer manipulation library.
+
+/// Maximum supported image dimension in pixels for safety against malformed headers.
+pub const MAX_IMAGE_DIMENSION: I64 = 16384
+
+/// Maximum supported total pixel count (`64` megapixels) for decoded images.
+pub const MAX_IMAGE_PIXELS: I64 = 67108864
+
+/// An 8-bit-per-channel RGBA color.
+pub struct Color {
+	pub r: U8
+	pub g: U8
+	pub b: U8
+	pub a: U8 = 255 as U8
+}
+
+def Color {
+	/// Creates an opaque RGB color (`a = 255`).
+	pub fun Rgb(r: U8, g: U8, b: U8) -> Color {
+		Color{
+			r: r
+			g: g
+			b: b
+			a: 255 as U8
+		}
+	}
+
+	/// Creates an RGBA color.
+
+	pub fun Rgba(r: U8, g: U8, b: U8, a: U8) -> Color {
+		Color{
+			r: r
+			g: g
+			b: b
+			a: a
+		}
+	}
+
+	/// Returns `true` if all four RGBA channels match `other`.
+
+	pub fun Equals(self, other: Color) -> Bool {
+		self.r == other.r && self.g == other.g && self.b == other.b && self.a == other.a
+	}
+}
+
+def Color: ToString {
+	pub fun ToString(self) -> String {
+		"Color(${self.r}, ${self.g}, ${self.b}, ${self.a})"
+	}
+}
+
+/// Detected container/codec format of an encoded image byte stream.
+pub enum ImageFormat {
+	Jpeg
+	Webp
+	Unknown
+}
+
+def ImageFormat {
+	/// Returns a human-readable format name.
+	pub fun Name(self) -> String {
+		match self {
+			.Jpeg => "JPEG"
+			.Webp => "WebP"
+			.Unknown => "Unknown"
+		}
+	}
+}
+
+def ImageFormat: ToString {
+	pub fun ToString(self) -> String {
+		self.Name()
+	}
+}
+
+/// Row-major RGBA8 pixel buffer (`pixels.Len() == width * height * 4`).
+pub struct Image {
+	pub width: I64
+	pub height: I64
+	pub pixels: List[U8]
+}
+
+def Image {
+	/// Allocates a `width x height` transparent-black RGBA8 image buffer.
+	pub fun New(width: I64, height: I64) -> Image {
+		let w = if width < 0 { 0 } else { width }
+		let h = if height < 0 { 0 } else { height }
+		let total = w * h * 4
+		let pixels = AllocZeroBytes(total)
+		Image{ width: w; height: h; pixels: pixels }
+	}
+
+	/// Allocates a `width x height` RGBA8 image filled with `color`.
+
+	pub fun Filled(width: I64, height: I64, color: Color) -> Image {
+		let w = if width < 0 { 0 } else { width }
+		let h = if height < 0 { 0 } else { height }
+		let count = w * h
+		let pixels: List[U8] = []
+		var i: I64 = 0
+		for i < count {
+			pixels.Push(color.r)
+			pixels.Push(color.g)
+			pixels.Push(color.b)
+			pixels.Push(color.a)
+			i += 1
+		}
+		Image{ width: w; height: h; pixels: pixels }
+	}
+
+	/// Validates and constructs an `Image` from raw RGBA8 `pixels`.
+
+	pub fun FromPixels(width: I64, height: I64, pixels: List[U8]) -> Result[Image, String] {
+		if width <= 0 || height <= 0 {
+			return .Err("image: dimensions must be positive (got ${width}x${height})")
+		}
+		if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+			return .Err("image: dimensions ${width}x${height} exceed maximum ${MAX_IMAGE_DIMENSION}")
+		}
+		if width * height > MAX_IMAGE_PIXELS {
+			return .Err("image: pixel count exceeds maximum ${MAX_IMAGE_PIXELS}")
+		}
+		let expected = width * height * 4
+		if pixels.Len() != expected {
+			return .Err("image: expected ${expected} RGBA bytes, got ${pixels.Len()}")
+		}
+		let copy: List[U8] = []
+		var i: I64 = 0
+		for i < expected {
+			copy.Push(pixels[i])
+			i += 1
+		}
+		.Ok(Image{ width: width; height: height; pixels: copy })
+	}
+
+	/// Returns the total byte length of the RGBA8 pixel buffer.
+
+	pub fun ByteLen(self) -> I64 {
+		self.pixels.Len()
+	}
+
+	/// Returns a deep copy of this image.
+
+	pub fun Clone(self) -> Image {
+		let out: List[U8] = []
+		var i: I64 = 0
+		for i < self.pixels.Len() {
+			out.Push(self.pixels[i])
+			i += 1
+		}
+		Image{ width: self.width; height: self.height; pixels: out }
+	}
+
+	/// Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
+
+	pub fun GetPixel(self, x: I64, y: I64) -> Option[Color] {
+		GetPixel(self, x, y)
+	}
+
+	/// Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are ignored.
+
+	pub fun SetPixel(self, x: I64, y: I64, color: Color) {
+		SetPixel(self, x, y, color)
+	}
+
+	/// Extracts the rectangular region `[x..x+width, y..y+height)`.
+
+	pub fun Crop(self, x: I64, y: I64, width: I64, height: I64) -> Result[Image, String] {
+		Crop(self, x, y, width, height)
+	}
+
+	/// Returns a horizontally mirrored copy of this image.
+
+	pub fun FlipHorizontal(self) -> Image {
+		FlipHorizontal(self)
+	}
+
+	/// Returns a vertically mirrored copy of this image.
+
+	pub fun FlipVertical(self) -> Image {
+		FlipVertical(self)
+	}
+
+	/// Resizes this image to `newWidth x newHeight` using nearest-neighbor sampling.
+
+	pub fun ResizeNearest(self, newWidth: I64, newHeight: I64) -> Result[Image, String] {
+		ResizeNearest(self, newWidth, newHeight)
+	}
+
+	/// Resizes this image to `newWidth x newHeight` using bilinear interpolation.
+
+	pub fun ResizeBilinear(self, newWidth: I64, newHeight: I64) -> Result[Image, String] {
+		ResizeBilinear(self, newWidth, newHeight)
+	}
+
+	/// Converts this image to BT.601 grayscale while preserving the alpha channel.
+
+	pub fun ToGrayscale(self) -> Image {
+		ToGrayscale(self)
+	}
+}
+
+/// Detects the image format from magic bytes (`JPEG` or `WebP`).
+pub fun DetectFormat(bytes: List[U8]) -> ImageFormat {
+	let n = bytes.Len()
+	if n >= 3 && bytes[0] == 0xFF as U8 && bytes[1] == 0xD8 as U8 && bytes[2] == 0xFF as U8 {
+		return .Jpeg
+	}
+	if n >= 12 && bytes[0] == 0x52 as U8 && bytes[1] == 0x49 as U8 && bytes[2] == 0x46 as U8 && bytes[3] == 0x46 as U8 && bytes[8] == 0x57 as U8 && bytes[9] == 0x45 as U8 && bytes[10] == 0x42 as U8 && bytes[11] == 0x50 as U8 {
+		return .Webp
+	}
+	.Unknown
+}
+
+/// Decodes an encoded JPEG or lossless WebP image automatically using magic-byte detection.
+pub fun Decode(bytes: List[U8]) -> Result[Image, String] {
+	match DetectFormat(bytes) {
+		.Jpeg => DecodeJpeg(bytes)
+		.Webp => DecodeWebp(bytes)
+		.Unknown => .Err("image: unknown or unsupported image format")
+	}
+}
+
+/// Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
+pub fun GetPixel(img: Image, x: I64, y: I64) -> Option[Color] {
+	if x < 0 || y < 0 || x >= img.width || y >= img.height { return .None }
+	let idx = (y * img.width + x) * 4
+	if idx + 3 >= img.pixels.Len() { return .None }
+	.Some(Color{
+		r: img.pixels[idx]
+		g: img.pixels[idx + 1]
+		b: img.pixels[idx + 2]
+		a: img.pixels[idx + 3]
+	})
+}
+
+/// Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are safely ignored.
+pub fun SetPixel(img: Image, x: I64, y: I64, color: Color) {
+	if x < 0 || y < 0 || x >= img.width || y >= img.height { return }
+	let idx = (y * img.width + x) * 4
+	if idx + 3 >= img.pixels.Len() { return }
+	img.pixels[idx] = color.r
+	img.pixels[idx + 1] = color.g
+	img.pixels[idx + 2] = color.b
+	img.pixels[idx + 3] = color.a
+}
+
+/// Extracts the sub-rectangle `[x..x+width, y..y+height)` from `img`.
+pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Image, String] {
+	if width <= 0 || height <= 0 {
+		return .Err("image: crop dimensions must be positive (got ${width}x${height})")
+	}
+	if x < 0 || y < 0 || x + width > img.width || y + height > img.height {
+		return .Err("image: crop rectangle (${x}, ${y}, ${width}, ${height}) out of bounds for ${img.width}x${img.height}")
+	}
+	let out: List[U8] = []
+	var dy: I64 = 0
+	for dy < height {
+		let srcRow = (y + dy) * img.width
+		var dx: I64 = 0
+		for dx < width {
+			let idx = (srcRow + x + dx) * 4
+			out.Push(img.pixels[idx])
+			out.Push(img.pixels[idx + 1])
+			out.Push(img.pixels[idx + 2])
+			out.Push(img.pixels[idx + 3])
+			dx += 1
+		}
+		dy += 1
+	}
+	.Ok(Image{ width: width; height: height; pixels: out })
+}
+
+/// Returns a horizontally mirrored copy of `img`.
+pub fun FlipHorizontal(img: Image) -> Image {
+	let out: List[U8] = []
+	var y: I64 = 0
+	for y < img.height {
+		let rowStart = y * img.width
+		var x: I64 = 0
+		for x < img.width {
+			let srcX = img.width - 1 - x
+			let idx = (rowStart + srcX) * 4
+			out.Push(img.pixels[idx])
+			out.Push(img.pixels[idx + 1])
+			out.Push(img.pixels[idx + 2])
+			out.Push(img.pixels[idx + 3])
+			x += 1
+		}
+		y += 1
+	}
+	Image{ width: img.width; height: img.height; pixels: out }
+}
+
+/// Returns a vertically mirrored copy of `img`.
+pub fun FlipVertical(img: Image) -> Image {
+	let out: List[U8] = []
+	var y: I64 = 0
+	for y < img.height {
+		let srcY = img.height - 1 - y
+		let rowStart = srcY * img.width
+		var x: I64 = 0
+		for x < img.width {
+			let idx = (rowStart + x) * 4
+			out.Push(img.pixels[idx])
+			out.Push(img.pixels[idx + 1])
+			out.Push(img.pixels[idx + 2])
+			out.Push(img.pixels[idx + 3])
+			x += 1
+		}
+		y += 1
+	}
+	Image{ width: img.width; height: img.height; pixels: out }
+}
+
+/// Resizes `img` to `newWidth x newHeight` using nearest-neighbor sampling.
+pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image, String] {
+	if img.width <= 0 || img.height <= 0 {
+		return .Err("image: source image has empty dimensions")
+	}
+	if newWidth <= 0 || newHeight <= 0 {
+		return .Err("image: target dimensions must be positive (got ${newWidth}x${newHeight})")
+	}
+	if newWidth > MAX_IMAGE_DIMENSION || newHeight > MAX_IMAGE_DIMENSION || newWidth * newHeight > MAX_IMAGE_PIXELS {
+		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
+	}
+	let out: List[U8] = []
+	var dy: I64 = 0
+	for dy < newHeight {
+		let sy = ClampI64(dy * img.height / newHeight, 0, img.height - 1)
+		let rowOff = sy * img.width
+		var dx: I64 = 0
+		for dx < newWidth {
+			let sx = ClampI64(dx * img.width / newWidth, 0, img.width - 1)
+			let idx = (rowOff + sx) * 4
+			out.Push(img.pixels[idx])
+			out.Push(img.pixels[idx + 1])
+			out.Push(img.pixels[idx + 2])
+			out.Push(img.pixels[idx + 3])
+			dx += 1
+		}
+		dy += 1
+	}
+	.Ok(Image{ width: newWidth; height: newHeight; pixels: out })
+}
+
+/// Resizes `img` to `newWidth x newHeight` using center-aligned bilinear interpolation.
+pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Image, String] {
+	if img.width <= 0 || img.height <= 0 {
+		return .Err("image: source image has empty dimensions")
+	}
+	if newWidth <= 0 || newHeight <= 0 {
+		return .Err("image: target dimensions must be positive (got ${newWidth}x${newHeight})")
+	}
+	if newWidth > MAX_IMAGE_DIMENSION || newHeight > MAX_IMAGE_DIMENSION || newWidth * newHeight > MAX_IMAGE_PIXELS {
+		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
+	}
+	let maxX16 = (img.width - 1) * 65536
+	let maxY16 = (img.height - 1) * 65536
+	let out: List[U8] = []
+	var dy: I64 = 0
+	for dy < newHeight {
+		var sy16: I64 = 0
+		if img.height > 1 && newHeight > 1 {
+			sy16 = (2 * dy + 1) * img.height * 32768 / newHeight - 32768
+			sy16 = ClampI64(sy16, 0, maxY16)
+		}
+		let y0 = sy16 >> 16
+		let fy = sy16 & 0xFFFF
+		let y1 = if y0 + 1 < img.height { y0 + 1 } else { y0 }
+		let row0 = y0 * img.width
+		let row1 = y1 * img.width
+		var dx: I64 = 0
+		for dx < newWidth {
+			var sx16: I64 = 0
+			if img.width > 1 && newWidth > 1 {
+				sx16 = (2 * dx + 1) * img.width * 32768 / newWidth - 32768
+				sx16 = ClampI64(sx16, 0, maxX16)
+			}
+			let x0 = sx16 >> 16
+			let fx = sx16 & 0xFFFF
+			let x1 = if x0 + 1 < img.width { x0 + 1 } else { x0 }
+			let ifx = 65536 - fx
+			let ify = 65536 - fy
+			let i00 = (row0 + x0) * 4
+			let i10 = (row0 + x1) * 4
+			let i01 = (row1 + x0) * 4
+			let i11 = (row1 + x1) * 4
+			var c: I64 = 0
+			for c < 4 {
+				let c00 = img.pixels[i00 + c] as I64
+				let c10 = img.pixels[i10 + c] as I64
+				let c01 = img.pixels[i01 + c] as I64
+				let c11 = img.pixels[i11 + c] as I64
+				let top8 = c00 * ifx + c10 * fx + 128 >> 8
+				let bot8 = c01 * ifx + c11 * fx + 128 >> 8
+				let v = top8 * ify + bot8 * fy + 8388608 >> 24
+				out.Push(ClampU8(v))
+				c += 1
+			}
+			dx += 1
+		}
+		dy += 1
+	}
+	.Ok(Image{ width: newWidth; height: newHeight; pixels: out })
+}
+
+/// Converts `img` to BT.601 grayscale (`R = G = B = luma`) while preserving the alpha channel.
+pub fun ToGrayscale(img: Image) -> Image {
+	let count = img.width * img.height
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		let idx = i * 4
+		let r = img.pixels[idx] as I64
+		let g = img.pixels[idx + 1] as I64
+		let b = img.pixels[idx + 2] as I64
+		let a = img.pixels[idx + 3]
+		let luma = ClampU8(77 * r + 150 * g + 29 * b + 128 >> 8)
+		out.Push(luma)
+		out.Push(luma)
+		out.Push(luma)
+		out.Push(a)
+		i += 1
+	}
+	Image{ width: img.width; height: img.height; pixels: out }
+}
+
+// --- Shared Internal Helpers ---
+
+fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
+	if v < lo {
+		lo
+	} else if v > hi {
+		hi
+	} else {
+		v
+	}
+}
+
+fun ClampU8(v: I64) -> U8 {
+	if v < 0 {
+		0 as U8
+	} else if v > 255 {
+		255 as U8
+	} else {
+		v as U8
+	}
+}
+
+fun MinI64(a: I64, b: I64) -> I64 {
+	if a < b {
+		a
+	} else {
+		b
+	}
+}
+
+fun MaxI64(a: I64, b: I64) -> I64 {
+	if a > b {
+		a
+	} else {
+		b
+	}
+}
+
+fun AbsI64(v: I64) -> I64 {
+	if v < 0 {
+		-v
+	} else {
+		v
+	}
+}
+
+fun AllocZeroBytes(n: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push(0 as U8)
+		i += 1
+	}
+	out
+}
+
+fun AllocZeroI64(n: I64) -> List[I64] {
+	let out: List[I64] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push(0)
+		i += 1
+	}
+	out
+}
+
+fun AllocZeroU32(n: I64) -> List[U32] {
+	let out: List[U32] = []
+	var i: I64 = 0
+	for i < n {
+		out.Push(0 as U32)
+		i += 1
+	}
+	out
+}
+
+fun ReadU16BE(data: List[U8], off: I64) -> I64 {
+	data[off] as I64 << 8 | data[off + 1] as I64
+}
+
+fun ReadU32LE(data: List[U8], off: I64) -> I64 {
+	data[off] as I64 | data[off + 1] as I64 << 8 | data[off + 2] as I64 << 16 | data[off + 3] as I64 << 24
+}
+
+fun PushU16BE(out: List[U8], v: I64) {
+	out.Push((v >> 8 & 0xFF) as U8)
+	out.Push((v & 0xFF) as U8)
+}
+
+fun PushU32LE(out: List[U8], v: I64) {
+	out.Push((v & 0xFF) as U8)
+	out.Push((v >> 8 & 0xFF) as U8)
+	out.Push((v >> 16 & 0xFF) as U8)
+	out.Push((v >> 24 & 0xFF) as U8)
+}
+
+fun ValidateEncodeImage(img: Image) -> Result[Bool, String] {
+	if img.width <= 0 || img.height <= 0 {
+		return .Err("image: dimensions must be positive (got ${img.width}x${img.height})")
+	}
+	if img.width > MAX_IMAGE_DIMENSION || img.height > MAX_IMAGE_DIMENSION {
+		return .Err("image: dimensions ${img.width}x${img.height} exceed maximum ${MAX_IMAGE_DIMENSION}")
+	}
+	if img.width * img.height > MAX_IMAGE_PIXELS {
+		return .Err("image: pixel count exceeds maximum ${MAX_IMAGE_PIXELS}")
+	}
+	let expected = img.width * img.height * 4
+	if img.pixels.Len() != expected {
+		return .Err("image: expected ${expected} RGBA bytes, got ${img.pixels.Len()}")
+	}
+	.Ok(true)
+}
