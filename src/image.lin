@@ -361,6 +361,11 @@ pub fun Blit(dst: Image, src: Image, dstX: I64, dstY: I64) {
 	if src.width <= 0 || src.height <= 0 || dst.width <= 0 || dst.height <= 0 {
 		return
 	}
+	// Range-check offsets before negating/subtracting so extreme coordinates such as
+	// `I64` min/max cannot overflow the clipping arithmetic.
+	if dstX <= -src.width || dstY <= -src.height || dstX >= dst.width || dstY >= dst.height {
+		return
+	}
 	let startX = if dstX < 0 { 0 } else { dstX }
 	let startY = if dstY < 0 { 0 } else { dstY }
 	let srcOffX = startX - dstX

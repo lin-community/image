@@ -598,6 +598,38 @@ fun TestImageBlitRowStrideAndResizeEdges(t: ^testing.Test) {
 }
 
 @Test
+fun TestImageBlitExtremeOffsetsAreNoOps(t: ^testing.Test) {
+	let i64Max: I64 = 9223372036854775807
+	let i64Min: I64 = -9223372036854775807 - 1
+	let src = Image.Filled(2, 2, Color.Rgba(10 as U8, 20 as U8, 30 as U8, 200 as U8))
+	let dst = Image.Filled(2, 2, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 255 as U8))
+
+	// Offsets that would overflow naive `x + width` / negation clipping are safely ignored.
+	dst.Blit(src, i64Min, 0)
+	dst.Blit(src, 0, i64Min)
+	dst.Blit(src, i64Max, i64Max)
+	dst.Blit(src, -src.width, 0)
+	dst.Blit(src, 0, -src.height)
+	dst.Blit(src, dst.width, 0)
+	dst.Blit(src, 0, dst.height)
+	var y: I64 = 0
+	for y < 2 {
+		var x: I64 = 0
+		for x < 2 {
+			AssertPixelEq(t, dst, x, y, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 255 as U8))
+			x += 1
+		}
+		y += 1
+	}
+
+	// One pixel inside the clip edge still copies exactly the last source row/column.
+	dst.Blit(src, 1 - src.width, 1)
+	AssertPixelEq(t, dst, 0, 1, Color.Rgba(10 as U8, 20 as U8, 30 as U8, 200 as U8))
+	AssertPixelEq(t, dst, 0, 0, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 255 as U8))
+	AssertPixelEq(t, dst, 1, 1, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 255 as U8))
+}
+
+@Test
 fun TestImageOverflowGuardsAndCropValidation(t: ^testing.Test) {
 	let i64Max: I64 = 9223372036854775807
 	let i64Min: I64 = -9223372036854775807 - 1
@@ -823,6 +855,30 @@ fun TestWebpUnsupportedErrorsAndLargeLosslessRoundTrip(t: ^testing.Test) {
 	let dec = MustOk(t, DecodeWebp(enc), "DecodeWebp 48x40", Image.New(1, 1))
 	AssertImagesExact(t, dec, big)
 	t.Assert(enc.Len() < big.ByteLen(), "48x40 lossless WebP should compress below raw RGBA size")
+
+	// Single-buffer RIFF emission must produce valid in-place patched RIFF/chunk sizes and padding.
+	t.Assert(enc.Len() >= 20)
+	t.Assert(MatchFourCC(enc, 0, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8))
+	t.Assert(MatchFourCC(enc, 8, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8))
+	t.Assert(MatchFourCC(enc, 12, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x4C as U8))
+	t.Equal(ReadU32LE(enc, 4), enc.Len() - 8)
+	let payloadLen = ReadU32LE(enc, 16)
+	let pad = payloadLen & 1
+	t.Equal(enc.Len(), 20 + payloadLen + pad)
+	t.Equal(ReadU32LE(enc, 4), 4 + 8 + payloadLen + pad)
+	if pad == 1 {
+		t.Equal(enc[enc.Len() - 1], 0 as U8)
+	}
+
+	// Odd-sized 1x1 payload exercises the padding byte branch.
+	let oneEnc = MustOk(t, EncodeWebpLossless(Image.Filled(1, 1, Color.Rgba(7 as U8, 8 as U8, 9 as U8, 128 as U8))), "EncodeWebp 1x1 layout", [])
+	t.Equal(ReadU32LE(oneEnc, 4), oneEnc.Len() - 8)
+	let onePayloadLen = ReadU32LE(oneEnc, 16)
+	let onePad = onePayloadLen & 1
+	t.Equal(oneEnc.Len(), 20 + onePayloadLen + onePad)
+	if onePad == 1 {
+		t.Equal(oneEnc[oneEnc.Len() - 1], 0 as U8)
+	}
 }
 
 fun TestSubtractPixels(a: U32, b: U32) -> U32 {

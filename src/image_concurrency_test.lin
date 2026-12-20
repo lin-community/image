@@ -205,3 +205,38 @@ fun TestJpegLazyTablesConcurrentColdHotStress(t: ^testing.Test) {
 		t.Fail("JPEG cosine hot slot malformed after stress")
 	}
 }
+
+@Test
+fun TestJpegStdEncSlotConcurrentAndContended(t: ^testing.Test) {
+	let coldSlot = NewJpegStdEncSlotForTest()
+	let tasks: List[Task[I64]] = []
+	var i: I64 = 0
+	for i < 8 {
+		let sSlot = coldSlot
+		tasks.Push(spawn {
+			time.SleepMillis(1)
+			if JpegStdEncCheckSlotForTest(sSlot) {
+				1
+			} else {
+				0
+			}
+		})
+		i += 1
+	}
+	var passed: I64 = 0
+	for tk in tasks {
+		passed += tk.Join()
+	}
+	t.Equal(passed, 8)
+
+	// Holding the lock forces the non-blocking fallback table path.
+	let contendedSlot = NewJpegStdEncSlotForTest()
+	t.Assert(JpegStdEncTryLockSlotForTest(contendedSlot), "acquire std enc slot lock")
+	if !JpegStdEncCheckSlotForTest(contendedSlot) {
+		t.Fail("JPEG std encoder fallback tables malformed")
+	}
+	JpegStdEncUnlockSlotForTest(contendedSlot)
+	if !JpegStdEncCheckSlotForTest(contendedSlot) {
+		t.Fail("JPEG std encoder slot failed after unlock")
+	}
+}

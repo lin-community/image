@@ -161,46 +161,19 @@ pub fun JpegCosCheckSlotForTest(slot: ^JpegCosSlot) -> Bool {
 }
 
 // ITU-T T.81 Annex K.1 standard luminance quantization table (natural order).
-fun JpegStdLumaQuant() -> List[I64] {
-	[16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
-}
+const JPEG_STD_LUMA_QUANT: List[I64] = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
 
 // ITU-T T.81 Annex K.1 standard chrominance quantization table (natural order).
-fun JpegStdChromaQuant() -> List[I64] {
-	[17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
-}
+const JPEG_STD_CHROMA_QUANT: List[I64] = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
 
-fun JpegStdDcLumaBits() -> List[I64] {
-	[0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
-}
-
-fun JpegStdDcLumaVals() -> List[I64] {
-	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-}
-
-fun JpegStdDcChromaBits() -> List[I64] {
-	[0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
-}
-
-fun JpegStdDcChromaVals() -> List[I64] {
-	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-}
-
-fun JpegStdAcLumaBits() -> List[I64] {
-	[0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
-}
-
-fun JpegStdAcLumaVals() -> List[I64] {
-	[0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
-}
-
-fun JpegStdAcChromaBits() -> List[I64] {
-	[0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
-}
-
-fun JpegStdAcChromaVals() -> List[I64] {
-	[0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0, 0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
-}
+const JPEG_STD_DC_LUMA_BITS: List[I64] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+const JPEG_STD_DC_LUMA_VALS: List[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const JPEG_STD_DC_CHROMA_BITS: List[I64] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+const JPEG_STD_DC_CHROMA_VALS: List[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const JPEG_STD_AC_LUMA_BITS: List[I64] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+const JPEG_STD_AC_LUMA_VALS: List[I64] = [0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
+const JPEG_STD_AC_CHROMA_BITS: List[I64] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+const JPEG_STD_AC_CHROMA_VALS: List[I64] = [0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0, 0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
 
 struct JpegHuffDec {
 	defined: Bool
@@ -861,6 +834,18 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 			let coeffsBuf = AllocZeroI64(64)
 			let idctTmp = AllocZeroI64(64)
 
+			// Common-case sampling metadata hoisted out of the per-pixel write loop.
+			let isGrayFast = comps.Len() == 1 && maxH == 1 && maxV == 1
+			let is444 = comps.Len() == 3 && maxH == 1 && maxV == 1
+			let grayComp = comps[0]
+			let yComp = comps[0]
+			let cbComp = if comps.Len() > 1 { comps[1] } else { comps[0] }
+			let crComp = if comps.Len() > 2 { comps[2] } else { comps[0] }
+			let grayStride = grayComp.hSamp * 8
+			let yStride = yComp.hSamp * 8
+			let cbStride = cbComp.hSamp * 8
+			let crStride = crComp.hSamp * 8
+
 			var mcuIndex: I64 = 0
 			var expectedRst: I64 = 0
 			var mcuRow: I64 = 0
@@ -916,31 +901,45 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 					// Write MCU pixels into RGBA8 output buffer.
 					let baseX = mcuCol * mcuW
 					let baseY = mcuRow * mcuH
-					var ly: I64 = 0
-					for ly < mcuH {
-						let imgY = baseY + ly
-						if imgY >= height { break }
-						var lx: I64 = 0
-						for lx < mcuW {
-							let imgX = baseX + lx
-							if imgX >= width { break }
-							let outIdx = (imgY * width + imgX) * 4
-							if comps.Len() == 1 {
-								let c0 = comps[0]
-								let sx0 = lx * c0.hSamp / maxH
-								let sy0 = ly * c0.vSamp / maxV
-								let yVal = ClampU8(compBufs[0][sy0 * (c0.hSamp * 8) + sx0])
+					if isGrayFast {
+						let plane = compBufs[0]
+						var ly: I64 = 0
+						for ly < 8 {
+							let imgY = baseY + ly
+							if imgY >= height { break }
+							let srcRow = ly * 8
+							var lx: I64 = 0
+							for lx < 8 {
+								let imgX = baseX + lx
+								if imgX >= width { break }
+								let outIdx = (imgY * width + imgX) * 4
+								let yVal = ClampU8(plane[srcRow + lx])
 								pixels[outIdx] = yVal
 								pixels[outIdx + 1] = yVal
 								pixels[outIdx + 2] = yVal
 								pixels[outIdx + 3] = 255 as U8
-							} else {
-								let c0 = comps[0]
-								let c1 = comps[1]
-								let c2 = comps[2]
-								let yVal = compBufs[0][ly * c0.vSamp / maxV * (c0.hSamp * 8) + lx * c0.hSamp / maxH]
-								let cb = compBufs[1][ly * c1.vSamp / maxV * (c1.hSamp * 8) + lx * c1.hSamp / maxH] - 128
-								let cr = compBufs[2][ly * c2.vSamp / maxV * (c2.hSamp * 8) + lx * c2.hSamp / maxH] - 128
+								lx += 1
+							}
+							ly += 1
+						}
+					} else if is444 {
+						let yPlane = compBufs[0]
+						let cbPlane = compBufs[1]
+						let crPlane = compBufs[2]
+						var ly: I64 = 0
+						for ly < 8 {
+							let imgY = baseY + ly
+							if imgY >= height { break }
+							let srcRow = ly * 8
+							var lx: I64 = 0
+							for lx < 8 {
+								let imgX = baseX + lx
+								if imgX >= width { break }
+								let outIdx = (imgY * width + imgX) * 4
+								let pIdx = srcRow + lx
+								let yVal = yPlane[pIdx]
+								let cb = cbPlane[pIdx] - 128
+								let cr = crPlane[pIdx] - 128
 								let r = yVal + (91881 * cr + 32768 >> 16)
 								let g = yVal - (22554 * cb + 46802 * cr + 32768 >> 16)
 								let b = yVal + (116130 * cb + 32768 >> 16)
@@ -948,10 +947,44 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 								pixels[outIdx + 1] = ClampU8(g)
 								pixels[outIdx + 2] = ClampU8(b)
 								pixels[outIdx + 3] = 255 as U8
+								lx += 1
 							}
-							lx += 1
+							ly += 1
 						}
-						ly += 1
+					} else {
+						var ly: I64 = 0
+						for ly < mcuH {
+							let imgY = baseY + ly
+							if imgY >= height { break }
+							var lx: I64 = 0
+							for lx < mcuW {
+								let imgX = baseX + lx
+								if imgX >= width { break }
+								let outIdx = (imgY * width + imgX) * 4
+								if comps.Len() == 1 {
+									let sx0 = lx * grayComp.hSamp / maxH
+									let sy0 = ly * grayComp.vSamp / maxV
+									let yVal = ClampU8(compBufs[0][sy0 * grayStride + sx0])
+									pixels[outIdx] = yVal
+									pixels[outIdx + 1] = yVal
+									pixels[outIdx + 2] = yVal
+									pixels[outIdx + 3] = 255 as U8
+								} else {
+									let yVal = compBufs[0][ly * yComp.vSamp / maxV * yStride + lx * yComp.hSamp / maxH]
+									let cb = compBufs[1][ly * cbComp.vSamp / maxV * cbStride + lx * cbComp.hSamp / maxH] - 128
+									let cr = compBufs[2][ly * crComp.vSamp / maxV * crStride + lx * crComp.hSamp / maxH] - 128
+									let r = yVal + (91881 * cr + 32768 >> 16)
+									let g = yVal - (22554 * cb + 46802 * cr + 32768 >> 16)
+									let b = yVal + (116130 * cb + 32768 >> 16)
+									pixels[outIdx] = ClampU8(r)
+									pixels[outIdx + 1] = ClampU8(g)
+									pixels[outIdx + 2] = ClampU8(b)
+									pixels[outIdx + 3] = 255 as U8
+								}
+								lx += 1
+							}
+							ly += 1
+						}
 					}
 
 					mcuIndex += 1
@@ -996,6 +1029,94 @@ fun BuildJpegHuffEnc(bits: List[I64], vals: List[I64]) -> JpegHuffEnc {
 		length += 1
 	}
 	JpegHuffEnc{ codes: codes; lens: lens }
+}
+
+struct JpegStdEncTables {
+	dcLuma: JpegHuffEnc
+	acLuma: JpegHuffEnc
+	dcChroma: JpegHuffEnc
+	acChroma: JpegHuffEnc
+}
+
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-020 (non-blocking lazy table initialization).
+struct JpegStdEncSlot {
+	lock: sync.SpinLock
+	cache: ?JpegStdEncTables
+}
+
+unsafe var jpegStdEncSlot: JpegStdEncSlot = JpegStdEncSlot{ lock: sync.SpinLock.New(); cache: .None }
+
+fun BuildJpegStdEncTables() -> JpegStdEncTables {
+	JpegStdEncTables{
+		dcLuma: BuildJpegHuffEnc(JPEG_STD_DC_LUMA_BITS, JPEG_STD_DC_LUMA_VALS)
+		acLuma: BuildJpegHuffEnc(JPEG_STD_AC_LUMA_BITS, JPEG_STD_AC_LUMA_VALS)
+		dcChroma: BuildJpegHuffEnc(JPEG_STD_DC_CHROMA_BITS, JPEG_STD_DC_CHROMA_VALS)
+		acChroma: BuildJpegHuffEnc(JPEG_STD_AC_CHROMA_BITS, JPEG_STD_AC_CHROMA_VALS)
+	}
+}
+
+def JpegStdEncSlot {
+	fun Get(var self) -> JpegStdEncTables {
+		if self.lock.TryLock() {
+			match self.cache {
+				.Some(v) => {
+					self.lock.Unlock()
+					return v
+				}
+				.None => {}
+			}
+			let built = BuildJpegStdEncTables()
+			self.cache = .Some(built)
+			self.lock.Unlock()
+			return built
+		}
+		BuildJpegStdEncTables()
+	}
+}
+
+fun JpegStdEncTablesGet() -> JpegStdEncTables {
+	unsafe {
+		jpegStdEncSlot.Get()
+	}
+}
+
+@When(BuildTarget.IS_TEST)
+/// Creates a fresh cold standard-encoder Huffman slot for concurrent initialization tests.
+pub fun NewJpegStdEncSlotForTest() -> ^JpegStdEncSlot {
+	box JpegStdEncSlot{ lock: sync.SpinLock.New(); cache: .None }
+}
+
+@When(BuildTarget.IS_TEST)
+/// Acquires the JPEG standard-encoder slot lock for contention/fallback tests.
+pub fun JpegStdEncTryLockSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
+	slot.lock.TryLock()
+}
+
+@When(BuildTarget.IS_TEST)
+/// Releases the JPEG standard-encoder slot lock acquired via `JpegStdEncTryLockSlotForTest`.
+pub fun JpegStdEncUnlockSlotForTest(slot: ^JpegStdEncSlot) {
+	slot.lock.Unlock()
+}
+
+@When(BuildTarget.IS_TEST)
+fun JpegHuffEncMatches(a: JpegHuffEnc, b: JpegHuffEnc) -> Bool {
+	if a.codes.Len() != b.codes.Len() || a.lens.Len() != b.lens.Len() {
+		return false
+	}
+	var i: I64 = 0
+	for i < a.codes.Len() {
+		if a.codes[i] != b.codes[i] || a.lens[i] != b.lens[i] { return false }
+		i += 1
+	}
+	true
+}
+
+@When(BuildTarget.IS_TEST)
+/// Loads through a provided standard-encoder slot and verifies all four tables match the canonical build.
+pub fun JpegStdEncCheckSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
+	let t = slot.Get()
+	let expected = BuildJpegStdEncTables()
+	JpegHuffEncMatches(t.dcLuma, expected.dcLuma) && JpegHuffEncMatches(t.acLuma, expected.acLuma) && JpegHuffEncMatches(t.dcChroma, expected.dcChroma) && JpegHuffEncMatches(t.acChroma, expected.acChroma)
 }
 
 struct JpegBitWriter {
@@ -1168,22 +1289,14 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 
 	let zigzag = JpegZigzagTable()
 	let cosTbl = JpegDctCosTable()
-	let qtLuma = JpegScaleQuantTable(JpegStdLumaQuant(), zigzag, quality)
-	let qtChroma = JpegScaleQuantTable(JpegStdChromaQuant(), zigzag, quality)
+	let qtLuma = JpegScaleQuantTable(JPEG_STD_LUMA_QUANT, zigzag, quality)
+	let qtChroma = JpegScaleQuantTable(JPEG_STD_CHROMA_QUANT, zigzag, quality)
 
-	let dcLumaBits = JpegStdDcLumaBits()
-	let dcLumaVals = JpegStdDcLumaVals()
-	let acLumaBits = JpegStdAcLumaBits()
-	let acLumaVals = JpegStdAcLumaVals()
-	let dcChromaBits = JpegStdDcChromaBits()
-	let dcChromaVals = JpegStdDcChromaVals()
-	let acChromaBits = JpegStdAcChromaBits()
-	let acChromaVals = JpegStdAcChromaVals()
-
-	let dcLumaEnc = BuildJpegHuffEnc(dcLumaBits, dcLumaVals)
-	let acLumaEnc = BuildJpegHuffEnc(acLumaBits, acLumaVals)
-	let dcChromaEnc = BuildJpegHuffEnc(dcChromaBits, dcChromaVals)
-	let acChromaEnc = BuildJpegHuffEnc(acChromaBits, acChromaVals)
+	let stdEnc = JpegStdEncTablesGet()
+	let dcLumaEnc = stdEnc.dcLuma
+	let acLumaEnc = stdEnc.acLuma
+	let dcChromaEnc = stdEnc.dcChroma
+	let acChromaEnc = stdEnc.acChroma
 
 	let out: List[U8] = []
 	// SOI
@@ -1233,10 +1346,10 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 	out.Push(1 as U8)
 
 	// DHT (4 standard ITU-T T.81 tables)
-	JpegEmitDht(out, 0x00, dcLumaBits, dcLumaVals)
-	JpegEmitDht(out, 0x10, acLumaBits, acLumaVals)
-	JpegEmitDht(out, 0x01, dcChromaBits, dcChromaVals)
-	JpegEmitDht(out, 0x11, acChromaBits, acChromaVals)
+	JpegEmitDht(out, 0x00, JPEG_STD_DC_LUMA_BITS, JPEG_STD_DC_LUMA_VALS)
+	JpegEmitDht(out, 0x10, JPEG_STD_AC_LUMA_BITS, JPEG_STD_AC_LUMA_VALS)
+	JpegEmitDht(out, 0x01, JPEG_STD_DC_CHROMA_BITS, JPEG_STD_DC_CHROMA_VALS)
+	JpegEmitDht(out, 0x11, JPEG_STD_AC_CHROMA_BITS, JPEG_STD_AC_CHROMA_VALS)
 
 	// SOS
 	out.Push(0xFF as U8)
