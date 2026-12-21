@@ -6,6 +6,7 @@ const VP8L_TRANSFORM_COLOR: I64 = 1
 const VP8L_TRANSFORM_SUBTRACT_GREEN: I64 = 2
 const VP8L_TRANSFORM_COLOR_INDEXING: I64 = 3
 const VP8L_MAX_HUFF_BITS: I64 = 15
+const VP8L_MAX_HUFFMAN_GROUPS: I64 = 4096
 const VP8L_NUM_LENGTH_CODES: I64 = 24
 const VP8L_NUM_DISTANCE_CODES: I64 = 40
 const VP8L_COLOR_CACHE_HASH_MULT: U32 = 0x1E35A7BD as U32
@@ -556,6 +557,9 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 				mi += 1
 			}
 			numGroups = maxGroup + 1
+			if numGroups <= 0 || numGroups > VP8L_MAX_HUFFMAN_GROUPS {
+				return .Err("webp: meta-Huffman group count exceeds limit")
+			}
 			hasMeta = true
 		}
 	}

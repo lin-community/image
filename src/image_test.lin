@@ -1026,6 +1026,61 @@ fun BuildWebpPredictorFixture(residual: List[U32], modePixels: List[U32], width:
 	out
 }
 
+fun BuildWebpMetaHuffmanGroupOverflowFixture(groupId: I64) -> List[U8] {
+	let bw = Vp8lBitWriterNew()
+	Vp8lBwWriteBits(bw, VP8L_SIGNATURE, 8)
+	Vp8lBwWriteBits(bw, 0, 14) // width = 1
+	Vp8lBwWriteBits(bw, 0, 14) // height = 1
+	Vp8lBwWriteBits(bw, 1, 1) // alpha used
+	Vp8lBwWriteBits(bw, 0, 3) // version = 0
+	Vp8lBwWriteBits(bw, 0, 1) // no transforms
+	Vp8lBwWriteBits(bw, 0, 1) // top-level: no color cache
+	Vp8lBwWriteBits(bw, 1, 1) // use meta prefix codes
+	Vp8lBwWriteBits(bw, 0, 3) // huffmanBits = 2 => 1x1 meta image
+	// Meta image 1x1 literal with RG id `(r << 8) | g` = groupId.
+	let r = groupId >> 8 & 0xFF
+	let g = groupId & 0xFF
+	let metaPixels: List[U32] = [Vp8lPackArgb(0, r, g, 0)]
+	WebpWriteLiteralGroup(bw, metaPixels, false)
+	Vp8lBwFlush(bw)
+
+	let payload = bw.out
+	let payloadLen = payload.Len()
+	let pad = payloadLen & 1
+	let riffSize = 4 + 8 + payloadLen + pad
+	let out: List[U8] = []
+	PushAscii4(out, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8)
+	PushU32LE(out, riffSize)
+	PushAscii4(out, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8)
+	PushAscii4(out, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x4C as U8)
+	PushU32LE(out, payloadLen)
+	var pi: I64 = 0
+	for pi < payloadLen {
+		out.Push(payload[pi])
+		pi += 1
+	}
+	if pad == 1 {
+		out.Push(0 as U8)
+	}
+	out
+}
+
+@Test
+fun TestWebpVp8lMetaHuffmanGroupLimitRejected(t: ^testing.Test) {
+	let expected = "webp: meta-Huffman group count exceeds limit"
+	let minOver = BuildWebpMetaHuffmanGroupOverflowFixture(4096)
+	t.Assert(minOver.Len() < 512)
+	match DecodeWebp(minOver) {
+		.Ok(_) => t.Fail("expected meta-Huffman group limit rejection for 4097 groups")
+		.Err(e) => t.Equal(e, expected)
+	}
+	let maxOver = BuildWebpMetaHuffmanGroupOverflowFixture(65535)
+	match DecodeWebp(maxOver) {
+		.Ok(_) => t.Fail("expected meta-Huffman group limit rejection for 65536 groups")
+		.Err(e) => t.Equal(e, expected)
+	}
+}
+
 @Test
 fun TestWebpPredictorRightEdgeBoundaryRoundTrip(t: ^testing.Test) {
 	// Exercises right-edge topRight clamping (modes 3/5/9/10) plus all other predictor modes
