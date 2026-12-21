@@ -1215,3 +1215,141 @@ fun TestJpegMalformedDhtRejected(t: ^testing.Test) {
 		.Err(e) => t.Assert(e.Contains("empty Huffman table"), "got: " + e)
 	}
 }
+
+fun AssertByteListsEqual(t: ^testing.Test, a: List[U8], b: List[U8], label: String) {
+	if a.Len() != b.Len() {
+		t.Fail(label + ": length mismatch " + I64ToString(a.Len()) + " != " + I64ToString(b.Len()))
+		return
+	}
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] {
+			t.Fail(label + ": byte mismatch at index " + I64ToString(i))
+			return
+		}
+		i += 1
+	}
+	t.Assert(true)
+}
+
+@Test
+fun TestBufferCapacityGuards(t: ^testing.Test) {
+	let i64Max: I64 = 9223372036854775807
+	// Multiplication/overflow-prone dimensions must return zero capacity, never wrap.
+	t.Equal(PixelCapacity(4, 3), 48)
+	t.Equal(PixelCapacity(0, 3), 0)
+	t.Equal(PixelCapacity(4, 0), 0)
+	t.Equal(PixelCapacity(-4, 3), 0)
+	t.Equal(PixelCapacity(MAX_IMAGE_DIMENSION, 1), MAX_IMAGE_DIMENSION * 4)
+	t.Equal(PixelCapacity(MAX_IMAGE_DIMENSION + 1, 1), 0)
+	t.Equal(PixelCapacity(9000, 9000), 0)
+	t.Equal(PixelCapacity(i64Max, i64Max), 0)
+	t.Equal(PixelCapacity(16384, 4096), MAX_IMAGE_PIXELS * 4)
+	t.Equal(PixelCapacity(1, MAX_IMAGE_PIXELS + 1), 0)
+
+	t.Equal(JpegOutputCapacity(4, 3), 4 * 3 * 3 + 2048)
+	t.Equal(JpegOutputCapacity(0, 3), 0)
+	t.Equal(JpegOutputCapacity(MAX_IMAGE_DIMENSION + 1, 1), 0)
+	t.Equal(JpegOutputCapacity(9000, 9000), 0)
+	t.Equal(JpegOutputCapacity(i64Max, 1), 0)
+	t.Equal(JpegOutputCapacity(8192, 8192), 64 * 1024 * 1024)
+
+	t.Equal(Vp8lOutputCapacity(4, 3), 4 * 3 * 5 + 128)
+	t.Equal(Vp8lOutputCapacity(0, 3), 0)
+	t.Equal(Vp8lOutputCapacity(MAX_IMAGE_DIMENSION + 1, 1), 0)
+	t.Equal(Vp8lOutputCapacity(9000, 9000), 0)
+	t.Equal(Vp8lOutputCapacity(i64Max, 1), 0)
+	t.Equal(Vp8lOutputCapacity(8192, 8192), 16 * 1024 * 1024)
+
+	t.Equal(Vp8lTokenCapacity(0), 0)
+	t.Equal(Vp8lTokenCapacity(-1), 0)
+	t.Equal(Vp8lTokenCapacity(123), 123)
+	t.Equal(Vp8lTokenCapacity(i64Max), VP8L_MAX_PREALLOC_TOKENS)
+}
+
+fun BenchTestImage(w: I64, h: I64, seed: I64) -> Image {
+	let img = Image.New(w, h)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			let r = (17 + x * 23 + y * 7 + seed * 11 & 0xFF) as U8
+			let g = (31 + y * 19 + x * 13 + seed * 5 & 0xFF) as U8
+			let b = (53 + x * 29 + y * 41 + seed * 3 & 0xFF) as U8
+			let a = (180 + (x + y) * 3 + seed & 0xFF) as U8
+			img.SetPixel(x, y, Color.Rgba(r, g, b, a))
+			x += 1
+		}
+		y += 1
+	}
+	img
+}
+
+@Test
+fun TestPixelBuffersAndFlipsRoundtrip(t: ^testing.Test) {
+	let src = BenchTestImage(17, 13, 3)
+	let raw: List[U8] = src.Clone().pixels
+	let copy = MustOk(t, Image.FromPixels(17, 13, raw), "FromPixels 17x13", Image.New(1, 1))
+	AssertImagesExact(t, copy, src)
+
+	// Clone must be independent of later source mutations.
+	let cloned = src.Clone()
+	src.SetPixel(0, 0, Color.Rgba(1 as U8, 2 as U8, 3 as U8, 4 as U8))
+	AssertPixelEq(t, cloned, 0, 0, Color.Rgba((17 + 3 * 11) as U8, (31 + 3 * 5) as U8, (53 + 3 * 3) as U8, (180 + 3) as U8))
+
+	// Row-slice AppendSlice paths: double flips and full-size nearest resize are identity.
+	let flipH = cloned.FlipHorizontal().FlipHorizontal()
+	AssertImagesExact(t, flipH, cloned)
+	let flipV = cloned.FlipVertical().FlipVertical()
+	AssertImagesExact(t, flipV, cloned)
+	let cropped = MustOk(t, cloned.Crop(0, 0, 17, 13), "full crop", Image.New(1, 1))
+	AssertImagesExact(t, cropped, cloned)
+	let nearest = MustOk(t, cloned.ResizeNearest(17, 13), "identity nearest", Image.New(1, 1))
+	AssertImagesExact(t, nearest, cloned)
+	let gray1 = cloned.ToGrayscale()
+	let gray2 = cloned.ToGrayscale()
+	AssertImagesExact(t, gray1, gray2)
+
+	// Single-row and single-column flips exercise row copy/capacity edges.
+	let row = BenchTestImage(5, 1, 7)
+	AssertImagesExact(t, row.FlipHorizontal().FlipHorizontal(), row)
+	AssertImagesExact(t, row.FlipVertical(), row)
+	let col = BenchTestImage(1, 5, 9)
+	AssertImagesExact(t, col.FlipHorizontal(), col)
+	AssertImagesExact(t, col.FlipVertical().FlipVertical(), col)
+
+	// Empty buffers keep returning empty buffers without panics.
+	let empty = Image.New(0, 4)
+	t.Equal(empty.Clone().pixels.Len(), 0)
+	t.Equal(empty.FlipHorizontal().pixels.Len(), 0)
+	t.Equal(empty.FlipVertical().pixels.Len(), 0)
+}
+
+@Test
+fun TestCodecScratchReuseDeterministicRoundtrip(t: ^testing.Test) {
+	let sizes = [1, 1, 8, 5, 17, 13, 33, 9]
+	var si: I64 = 0
+	for si + 1 < sizes.Len() {
+		let w = sizes[si]
+		let h = sizes[si + 1]
+		let img = BenchTestImage(w, h, si + 1)
+
+		let jpg1 = MustOk(t, EncodeJpeg(img, 85), "EncodeJpeg ${w}x${h} #1", [])
+		let jpg2 = MustOk(t, EncodeJpeg(img, 85), "EncodeJpeg ${w}x${h} #2", [])
+		AssertByteListsEqual(t, jpg1, jpg2, "JPEG deterministic ${w}x${h}")
+		let decJ1 = MustOk(t, DecodeJpeg(jpg1), "DecodeJpeg ${w}x${h} #1", Image.New(1, 1))
+		let decJ2 = MustOk(t, DecodeJpeg(jpg2), "DecodeJpeg ${w}x${h} #2", Image.New(1, 1))
+		AssertImagesExact(t, decJ1, decJ2)
+		t.Equal(decJ1.width, w)
+		t.Equal(decJ1.height, h)
+
+		let webp1 = MustOk(t, EncodeWebpLossless(img), "EncodeWebp ${w}x${h} #1", [])
+		let webp2 = MustOk(t, EncodeWebpLossless(img), "EncodeWebp ${w}x${h} #2", [])
+		AssertByteListsEqual(t, webp1, webp2, "WebP deterministic ${w}x${h}")
+		let decW1 = MustOk(t, DecodeWebp(webp1), "DecodeWebp ${w}x${h} #1", Image.New(1, 1))
+		let decW2 = MustOk(t, DecodeWebp(webp2), "DecodeWebp ${w}x${h} #2", Image.New(1, 1))
+		AssertImagesExact(t, decW1, img)
+		AssertImagesExact(t, decW2, img)
+		si += 2
+	}
+}

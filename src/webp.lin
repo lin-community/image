@@ -232,9 +232,15 @@ fun Vp8lBuildHuffTree(codeLengths: List[I64]) -> Result[Vp8lHuffTree, String] {
 
 	let fastSym = AllocZeroI64(256)
 	let fastLen = AllocZeroI64(256)
-	let left: List[I64] = [-1]
-	let right: List[I64] = [-1]
-	let nodeSym: List[I64] = [-1]
+	// Most trees stay well below `2 * n` trie nodes; cap the reservation for tiny
+	// or adversarial alphabets without risking multiplication overflow.
+	let nodeCap = if n > 4096 { 4096 } else { n * 2 + 1 }
+	let left: List[I64] = List[I64].WithCapacity(nodeCap)
+	let right: List[I64] = List[I64].WithCapacity(nodeCap)
+	let nodeSym: List[I64] = List[I64].WithCapacity(nodeCap)
+	left.Push(-1)
+	right.Push(-1)
+	nodeSym.Push(-1)
 
 	var sym: I64 = 0
 	for sym < n {
@@ -566,11 +572,11 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 
 	// 3. Prefix code groups (5 Huffman trees per group). Parallel lists avoid copying
 	// the whole five-tree group on every decoded token in the hot loop.
-	let greenTrees: List[Vp8lHuffTree] = []
-	let redTrees: List[Vp8lHuffTree] = []
-	let blueTrees: List[Vp8lHuffTree] = []
-	let alphaTrees: List[Vp8lHuffTree] = []
-	let distTrees: List[Vp8lHuffTree] = []
+	let greenTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let redTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let blueTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let alphaTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let distTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
 	let greenAlphaSize = 256 + VP8L_NUM_LENGTH_CODES + colorCacheSize
 	var gi: I64 = 0
 	for gi < numGroups {
@@ -882,7 +888,7 @@ fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, S
 
 	let mapX = VP8L_DIST_MAP_X
 	let mapY = VP8L_DIST_MAP_Y
-	let transforms: List[Vp8lTransform] = []
+	let transforms: List[Vp8lTransform] = List[Vp8lTransform].WithCapacity(4)
 	let seenTransform: List[Bool] = [false, false, false, false]
 	var curWidth = width
 
@@ -1134,7 +1140,7 @@ fun Vp8lEncodePrefixVal(val: I64) -> Vp8lPrefixEnc {
 fun Vp8lComputeCodeLengths(freqs: List[I64], maxBits: I64) -> List[I64] {
 	let n = freqs.Len()
 	let lengths = AllocZeroI64(n)
-	let activeSyms: List[I64] = []
+	let activeSyms: List[I64] = List[I64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		if freqs[i] > 0 {
@@ -1153,7 +1159,7 @@ fun Vp8lComputeCodeLengths(freqs: List[I64], maxBits: I64) -> List[I64] {
 	let totalNodes = 2 * m - 1
 	let weight = AllocZeroI64(totalNodes)
 	let parent = AllocZeroI64(totalNodes)
-	let used: List[Bool] = []
+	let used: List[Bool] = List[Bool].WithCapacity(totalNodes)
 	var j: I64 = 0
 	for j < totalNodes {
 		parent[j] = -1
@@ -1308,7 +1314,7 @@ fun Vp8lBuildHuffEncFromLengths(codeLengths: List[I64], maxBits: I64) -> Vp8lHuf
 
 fun Vp8lWriteHuffmanTree(bw: ^Vp8lBitWriter, freqs: List[I64]) -> Vp8lHuffEncTable {
 	let n = freqs.Len()
-	let active: List[I64] = []
+	let active: List[I64] = List[I64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		if freqs[i] > 0 {
@@ -1379,9 +1385,9 @@ fun Vp8lWriteHuffmanTree(bw: ^Vp8lBitWriter, freqs: List[I64]) -> Vp8lHuffEncTab
 	let codeLengths = Vp8lComputeCodeLengths(adjFreqs, VP8L_MAX_HUFF_BITS)
 
 	// RLE-encode codeLengths[0..n-1] using code-length symbols 0..18.
-	let rleSyms: List[I64] = []
-	let rleExtraBits: List[I64] = []
-	let rleExtraVals: List[I64] = []
+	let rleSyms: List[I64] = List[I64].WithCapacity(n)
+	let rleExtraBits: List[I64] = List[I64].WithCapacity(n)
+	let rleExtraVals: List[I64] = List[I64].WithCapacity(n)
 	let clFreqs = AllocZeroI64(19)
 	var prevNz: I64 = 8
 	var idx: I64 = 0
@@ -1498,6 +1504,34 @@ fun Vp8lDistanceToPlaneCode(width: I64, dist: I64) -> I64 {
 	dist + 120
 }
 
+// Cap token-buffer preallocation at 1M entries so huge images still grow lazily
+// instead of reserving hundreds of megabytes up front.
+const VP8L_MAX_PREALLOC_TOKENS: I64 = 1048576
+
+fun Vp8lTokenCapacity(totalPixels: I64) -> I64 {
+	if totalPixels <= 0 { return 0 }
+	if totalPixels > VP8L_MAX_PREALLOC_TOKENS {
+		VP8L_MAX_PREALLOC_TOKENS
+	} else {
+		totalPixels
+	}
+}
+
+/// Conservative output preallocation (`~5 bytes/pixel + RIFF/VP8L header`) capped
+/// at 16 MiB. Returns `0` when dimensions cannot be safely multiplied.
+fun Vp8lOutputCapacity(width: I64, height: I64) -> I64 {
+	if width <= 0 || height <= 0 { return 0 }
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION { return 0 }
+	if width > MAX_IMAGE_PIXELS / height { return 0 }
+	let cap = width * height * 5 + 128
+	let maxCap: I64 = 16 * 1024 * 1024
+	if cap > maxCap {
+		maxCap
+	} else {
+		cap
+	}
+}
+
 /// Encodes an RGBA8 `Image` into a lossless RIFF WebP (`VP8L` / RFC 9649) byte stream.
 ///
 /// Applies the SubtractGreen transform followed by LZ77 backward-reference matching and
@@ -1543,9 +1577,10 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 	}
 
 	// Parallel token arrays: tokKind == 0 -> literal (argb[tokVal]); tokKind == 1 -> match (len=tokVal, dist=tokDist).
-	let tokKind: List[I64] = []
-	let tokVal: List[I64] = []
-	let tokDist: List[I64] = []
+	let tokenCap = Vp8lTokenCapacity(totalPixels)
+	let tokKind: List[I64] = List[I64].WithCapacity(tokenCap)
+	let tokVal: List[I64] = List[I64].WithCapacity(tokenCap)
+	let tokDist: List[I64] = List[I64].WithCapacity(tokenCap)
 
 	let greenFreq = AllocZeroI64(256 + VP8L_NUM_LENGTH_CODES)
 	let redFreq = AllocZeroI64(256)
@@ -1638,7 +1673,7 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 
 	// Emit RIFF + VP8L into a single output buffer, then patch sizes in place to avoid
 	// a second full payload copy.
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(Vp8lOutputCapacity(width, height))
 	// "RIFF"
 	out.Push(0x52 as U8)
 	out.Push(0x49 as U8)

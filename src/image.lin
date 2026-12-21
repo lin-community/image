@@ -133,7 +133,7 @@ def Image {
 			.Err(_) => return Image{ width: 0; height: 0; pixels: [] }
 		}
 		let count = w * h
-		let pixels: List[U8] = []
+		let pixels: List[U8] = List[U8].WithCapacity(count * 4)
 		var i: I64 = 0
 		for i < count {
 			pixels.Push(color.r)
@@ -156,12 +156,8 @@ def Image {
 		if pixels.Len() != expected {
 			return .Err("image: expected ${expected} RGBA bytes, got ${pixels.Len()}")
 		}
-		let copy: List[U8] = []
-		var i: I64 = 0
-		for i < expected {
-			copy.Push(pixels[i])
-			i += 1
-		}
+		let copy: List[U8] = List[U8].WithCapacity(expected)
+		copy.AppendSlice(pixels[0..expected])
 		.Ok(Image{ width: width; height: height; pixels: copy })
 	}
 
@@ -186,11 +182,10 @@ def Image {
 	/// Returns a deep copy of this image.
 
 	pub fun Clone(self) -> Image {
-		let out: List[U8] = []
-		var i: I64 = 0
-		for i < self.pixels.Len() {
-			out.Push(self.pixels[i])
-			i += 1
+		let n = self.pixels.Len()
+		let out: List[U8] = List[U8].WithCapacity(n)
+		if n > 0 {
+			out.AppendSlice(self.pixels[0..n])
 		}
 		Image{ width: self.width; height: self.height; pixels: out }
 	}
@@ -301,15 +296,11 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 	}
 	let src = img.pixels
 	let rowBytes = width * 4
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(width, height))
 	var dy: I64 = 0
 	for dy < height {
-		var srcIdx = ((y + dy) * img.width + x) * 4
-		let rowEnd = srcIdx + rowBytes
-		for srcIdx < rowEnd {
-			out.Push(src[srcIdx])
-			srcIdx += 1
-		}
+		let srcIdx = ((y + dy) * img.width + x) * 4
+		out.AppendSlice(src[srcIdx..srcIdx + rowBytes])
 		dy += 1
 	}
 	.Ok(Image{ width: width; height: height; pixels: out })
@@ -319,7 +310,7 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 pub fun FlipHorizontal(img: Image) -> Image {
 	let src = img.pixels
 	let rowBytes = img.width * 4
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(img.pixels.Len())
 	var y: I64 = 0
 	for y < img.height {
 		var srcIdx = y * rowBytes + rowBytes - 4
@@ -341,15 +332,12 @@ pub fun FlipHorizontal(img: Image) -> Image {
 pub fun FlipVertical(img: Image) -> Image {
 	let src = img.pixels
 	let rowBytes = img.width * 4
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(img.pixels.Len())
 	var y: I64 = 0
 	for y < img.height {
 		let srcRowStart = (img.height - 1 - y) * rowBytes
-		let srcRowEnd = srcRowStart + rowBytes
-		var i = srcRowStart
-		for i < srcRowEnd {
-			out.Push(src[i])
-			i += 1
+		if rowBytes > 0 {
+			out.AppendSlice(src[srcRowStart..srcRowStart + rowBytes])
 		}
 		y += 1
 	}
@@ -402,14 +390,14 @@ pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image
 		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
 	}
 	// Precompute horizontal source columns once; reused for every destination row.
-	let srcXMap: List[I64] = []
+	let srcXMap: List[I64] = List[I64].WithCapacity(newWidth)
 	var dx: I64 = 0
 	for dx < newWidth {
 		srcXMap.Push(ClampI64(dx * img.width / newWidth, 0, img.width - 1))
 		dx += 1
 	}
 	let src = img.pixels
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(newWidth, newHeight))
 	var dy: I64 = 0
 	for dy < newHeight {
 		let sy = ClampI64(dy * img.height / newHeight, 0, img.height - 1)
@@ -443,9 +431,9 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 	let maxY16 = (img.height - 1) * 65536
 	let src = img.pixels
 	// Precompute horizontal sample coordinates and weights once.
-	let x0Map: List[I64] = []
-	let x1Map: List[I64] = []
-	let fxMap: List[I64] = []
+	let x0Map: List[I64] = List[I64].WithCapacity(newWidth)
+	let x1Map: List[I64] = List[I64].WithCapacity(newWidth)
+	let fxMap: List[I64] = List[I64].WithCapacity(newWidth)
 	var dx: I64 = 0
 	for dx < newWidth {
 		var sx16: I64 = 0
@@ -459,7 +447,7 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 		fxMap.Push(sx16 & 0xFFFF)
 		dx += 1
 	}
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(newWidth, newHeight))
 	var dy: I64 = 0
 	for dy < newHeight {
 		var sy16: I64 = 0
@@ -506,7 +494,7 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 pub fun ToGrayscale(img: Image) -> Image {
 	let src = img.pixels
 	let count = img.width * img.height
-	let out: List[U8] = []
+	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(img.width, img.height))
 	var idx: I64 = 0
 	var i: I64 = 0
 	for i < count {
@@ -571,8 +559,19 @@ fun AbsI64(v: I64) -> I64 {
 	}
 }
 
+/// Preallocation capacity (`width * height * 4`) for valid library-sized images.
+/// Returns `0` on non-positive, oversized, or overflow-prone dimensions so callers
+/// keep working without preallocation instead of overflowing the capacity product.
+fun PixelCapacity(width: I64, height: I64) -> I64 {
+	if width <= 0 || height <= 0 { return 0 }
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION { return 0 }
+	if width > MAX_IMAGE_PIXELS / height { return 0 }
+	width * height * 4
+}
+
 fun AllocZeroBytes(n: I64) -> List[U8] {
-	let out: List[U8] = []
+	if n <= 0 { return [] }
+	let out: List[U8] = List[U8].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(0 as U8)
@@ -582,7 +581,8 @@ fun AllocZeroBytes(n: I64) -> List[U8] {
 }
 
 fun AllocZeroI64(n: I64) -> List[I64] {
-	let out: List[I64] = []
+	if n <= 0 { return [] }
+	let out: List[I64] = List[I64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(0)
@@ -592,7 +592,8 @@ fun AllocZeroI64(n: I64) -> List[I64] {
 }
 
 fun AllocZeroU32(n: I64) -> List[U32] {
-	let out: List[U32] = []
+	if n <= 0 { return [] }
+	let out: List[U32] = List[U32].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(0 as U32)
