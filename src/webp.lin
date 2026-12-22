@@ -12,18 +12,20 @@ const VP8L_NUM_DISTANCE_CODES: I64 = 40
 const VP8L_COLOR_CACHE_HASH_MULT: U32 = 0x1E35A7BD as U32
 
 // RFC 9649 Section 4.2.2 code-length alphabet permutation order.
-const VP8L_CODE_LENGTH_ORDER: List[I64] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+const VP8L_CODE_LENGTH_ORDER: Slice[I64] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
 // RFC 9649 Section 4.2.2 120-entry 2D distance map (xi values).
-const VP8L_DIST_MAP_X: List[I64] = [0, 1, 1, -1, 0, 2, 1, -1, 2, -2, 2, -2, 0, 3, 1, -1, 3, -3, 2, -2, 3, -3, 0, 4, 1, -1, 4, -4, 3, -3, 2, -2, 4, -4, 0, 5, 1, -1, 5, -5, 2, -2, 5, -5, 4, -4, 3, -3, 5, -5, 3, -3, 0, 6, 1, -1, 6, -6, 2, -2, 6, -6, 4, -4, 3, -3, 6, -6, 5, -5, 4, -4, 6, -6, 4, -4, 0, 7, 1, -1, 7, -7, 5, -5, 6, -6, 5, -5, 2, -2, 7, -7, 3, -3, 7, -7, 4, -4, 7, -7, 0, 8, 1, -1, 8, -8, 6, -6, 5, -5, 7, -7, 2, -2, 8, -8, 3, -3, 8, -8]
+const VP8L_DIST_MAP_X: Slice[I64] = [0, 1, 1, -1, 0, 2, 1, -1, 2, -2, 2, -2, 0, 3, 1, -1, 3, -3, 2, -2, 3, -3, 0, 4, 1, -1, 4, -4, 3, -3, 2, -2, 4, -4, 0, 5, 1, -1, 5, -5, 2, -2, 5, -5, 4, -4, 3, -3, 5, -5, 3, -3, 0, 6, 1, -1, 6, -6, 2, -2, 6, -6, 4, -4, 3, -3, 6, -6, 5, -5, 4, -4, 6, -6, 4, -4, 0, 7, 1, -1, 7, -7, 5, -5, 6, -6, 5, -5, 2, -2, 7, -7, 3, -3, 7, -7, 4, -4, 7, -7, 0, 8, 1, -1, 8, -8, 6, -6, 5, -5, 7, -7, 2, -2, 8, -8, 3, -3, 8, -8]
 
 // RFC 9649 Section 4.2.2 120-entry 2D distance map (yi values).
-const VP8L_DIST_MAP_Y: List[I64] = [1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3, 1, 1, 3, 3, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 4, 4, 2, 2, 5, 0, 5, 5, 1, 1, 5, 5, 2, 2, 3, 3, 4, 4, 3, 3, 5, 5, 6, 0, 6, 6, 1, 1, 6, 6, 2, 2, 4, 4, 6, 6, 3, 3, 4, 4, 5, 5, 4, 4, 6, 6, 7, 0, 7, 7, 1, 1, 5, 5, 5, 5, 6, 6, 7, 7, 2, 2, 7, 7, 3, 3, 7, 7, 4, 4, 8, 0, 8, 8, 1, 1, 6, 6, 7, 7, 5, 5, 8, 8, 2, 2, 8, 8, 3, 3]
+const VP8L_DIST_MAP_Y: Slice[I64] = [1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3, 1, 1, 3, 3, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 4, 4, 2, 2, 5, 0, 5, 5, 1, 1, 5, 5, 2, 2, 3, 3, 4, 4, 3, 3, 5, 5, 6, 0, 6, 6, 1, 1, 6, 6, 2, 2, 4, 4, 6, 6, 3, 3, 4, 4, 5, 5, 4, 4, 6, 6, 7, 0, 7, 7, 1, 1, 5, 5, 5, 5, 6, 6, 7, 7, 2, 2, 7, 7, 3, 3, 7, 7, 4, 4, 8, 0, 8, 8, 1, 1, 6, 6, 7, 7, 5, 5, 8, 8, 2, 2, 8, 8, 3, 3]
 
+@NoGC
 fun Vp8lSubSampleSize(size: I64, bits: I64) -> I64 {
 	size + (1 << bits) - 1 >> bits
 }
 
+@NoGC
 fun Vp8lReverseBits(code: I64, len: I64) -> I64 {
 	var rev: I64 = 0
 	var c = code
@@ -36,6 +38,7 @@ fun Vp8lReverseBits(code: I64, len: I64) -> I64 {
 	rev
 }
 
+@NoGC
 fun Vp8lSignExtend8(v: I64) -> I64 {
 	let b = v & 0xFF
 	if b >= 128 {
@@ -45,10 +48,12 @@ fun Vp8lSignExtend8(v: I64) -> I64 {
 	}
 }
 
+@NoGC
 fun Vp8lPackArgb(a: I64, r: I64, g: I64, b: I64) -> U32 {
 	((a & 0xFF) << 24 | (r & 0xFF) << 16 | (g & 0xFF) << 8 | b & 0xFF) as U32
 }
 
+@NoGC
 fun Vp8lAddPixels(a: U32, b: U32) -> U32 {
 	let aa = (a >> 24 as U32 & 0xFF as U32) + (b >> 24 as U32 & 0xFF as U32) & 0xFF as U32
 	let rr = (a >> 16 as U32 & 0xFF as U32) + (b >> 16 as U32 & 0xFF as U32) & 0xFF as U32
@@ -57,6 +62,7 @@ fun Vp8lAddPixels(a: U32, b: U32) -> U32 {
 	aa << 24 as U32 | rr << 16 as U32 | gg << 8 as U32 | bb
 }
 
+@NoGC
 fun Vp8lAverage2(a: U32, b: U32) -> U32 {
 	let aa = (a >> 24 as U32 & 0xFF as U32) as I64 + (b >> 24 as U32 & 0xFF as U32) as I64 >> 1 & 0xFF
 	let rr = (a >> 16 as U32 & 0xFF as U32) as I64 + (b >> 16 as U32 & 0xFF as U32) as I64 >> 1 & 0xFF
@@ -65,6 +71,7 @@ fun Vp8lAverage2(a: U32, b: U32) -> U32 {
 	Vp8lPackArgb(aa, rr, gg, bb)
 }
 
+@NoGC
 fun Vp8lSelectPredictor(left: U32, top: U32, topLeft: U32) -> U32 {
 	let la = (left >> 24 as U32 & 0xFF as U32) as I64
 	let lr = (left >> 16 as U32 & 0xFF as U32) as I64
@@ -90,6 +97,7 @@ fun Vp8lSelectPredictor(left: U32, top: U32, topLeft: U32) -> U32 {
 	}
 }
 
+@NoGC
 fun Vp8lClampAddSubtractFull(a: U32, b: U32, c: U32) -> U32 {
 	let aa = ClampI64((a >> 24 as U32 & 0xFF as U32) as I64 + (b >> 24 as U32 & 0xFF as U32) as I64 - (c >> 24 as U32 & 0xFF as U32) as I64, 0, 255)
 	let rr = ClampI64((a >> 16 as U32 & 0xFF as U32) as I64 + (b >> 16 as U32 & 0xFF as U32) as I64 - (c >> 16 as U32 & 0xFF as U32) as I64, 0, 255)
@@ -98,6 +106,7 @@ fun Vp8lClampAddSubtractFull(a: U32, b: U32, c: U32) -> U32 {
 	Vp8lPackArgb(aa, rr, gg, bb)
 }
 
+@NoGC
 fun Vp8lClampAddSubtractHalf(a: U32, b: U32) -> U32 {
 	let aa0 = (a >> 24 as U32 & 0xFF as U32) as I64
 	let rr0 = (a >> 16 as U32 & 0xFF as U32) as I64
@@ -115,6 +124,7 @@ fun Vp8lClampAddSubtractHalf(a: U32, b: U32) -> U32 {
 	Vp8lPackArgb(aa, rr, gg, bb)
 }
 
+@NoGC
 fun Vp8lColorTransformDelta(t: I64, c: I64) -> I64 {
 	Vp8lSignExtend8(t) * Vp8lSignExtend8(c) >> 5
 }
@@ -139,6 +149,7 @@ fun Vp8lBitReaderNew(data: List[U8], start: I64, end: I64) -> ^Vp8lBitReader {
 	}
 }
 
+@NoGC
 fun Vp8lBrRefill(br: ^Vp8lBitReader, need: I64) {
 	for br.bitCount < need && br.pos < br.end {
 		let b = br.data[br.pos] as U64
@@ -148,6 +159,7 @@ fun Vp8lBrRefill(br: ^Vp8lBitReader, need: I64) {
 	}
 }
 
+@NoGC
 fun Vp8lBrReadBits(br: ^Vp8lBitReader, n: I64) -> Result[I64, String] {
 	if n == 0 { return .Ok(0) }
 	Vp8lBrRefill(br, n)
@@ -305,6 +317,7 @@ fun Vp8lBuildHuffTree(codeLengths: List[I64]) -> Result[Vp8lHuffTree, String] {
 	})
 }
 
+@NoGC
 fun Vp8lDecodeSymbol(br: ^Vp8lBitReader, tree: Vp8lHuffTree) -> Result[I64, String] {
 	if tree.isSingle { return .Ok(tree.singleSym) }
 	Vp8lBrRefill(br, 8)
@@ -487,6 +500,7 @@ fun Vp8lReadHuffmanCode(br: ^Vp8lBitReader, alphabetSize: I64) -> Result[Vp8lHuf
 	Vp8lBuildHuffTree(codeLengths)
 }
 
+@NoGC
 fun Vp8lDecodePrefixCode(br: ^Vp8lBitReader, prefixCode: I64) -> Result[I64, String] {
 	if prefixCode < 4 { return .Ok(prefixCode + 1) }
 	let extraBits = prefixCode - 2 >> 1
@@ -498,7 +512,8 @@ fun Vp8lDecodePrefixCode(br: ^Vp8lBitReader, prefixCode: I64) -> Result[I64, Str
 	.Ok(offset + extra + 1)
 }
 
-fun Vp8lPlaneCodeToDistance(xsize: I64, planeCode: I64, mapX: List[I64], mapY: List[I64]) -> I64 {
+@NoGC
+fun Vp8lPlaneCodeToDistance(xsize: I64, planeCode: I64, mapX: Slice[I64], mapY: Slice[I64]) -> I64 {
 	if planeCode > 120 { return planeCode - 120 }
 	let xi = mapX[planeCode - 1]
 	let yi = mapY[planeCode - 1]
@@ -510,7 +525,7 @@ fun Vp8lPlaneCodeToDistance(xsize: I64, planeCode: I64, mapX: List[I64], mapY: L
 	}
 }
 
-fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLevel: Bool, mapX: List[I64], mapY: List[I64]) -> Result[List[U32], String] {
+fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLevel: Bool, mapX: Slice[I64], mapY: Slice[I64]) -> Result[List[U32], String] {
 	// 1. Color cache.
 	let useColorCache = match Vp8lBrReadBits(br, 1) {
 		.Ok(v) => v
@@ -714,141 +729,222 @@ struct Vp8lTransform {
 	data: List[U32]
 }
 
-fun Vp8lApplyInversePredictor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, predData: List[U32]) -> Result[List[U32], String] {
-	let subW = Vp8lSubSampleSize(width, sizeBits)
-	// Pixel (0, 0) predicted from 0xFF000000.
-	pixels[0] = Vp8lAddPixels(pixels[0], 0xFF000000 as U32)
-	// Top row y = 0, x > 0: predicted from left.
-	var x0: I64 = 1
-	for x0 < width {
-		pixels[x0] = Vp8lAddPixels(pixels[x0], pixels[x0 - 1])
-		x0 += 1
-	}
-	// Remaining rows y >= 1.
-	var y: I64 = 1
-	for y < height {
-		let rowStart = y * width
-		// Left column x = 0: predicted from top.
-		pixels[rowStart] = Vp8lAddPixels(pixels[rowStart], pixels[rowStart - width])
-		let predRow = (y >> sizeBits) * subW
-		var x: I64 = 1
-		for x < width {
-			let pos = rowStart + x
-			let mode = (predData[predRow + (x >> sizeBits)] >> 8 as U32 & 0xFF as U32) as I64
-			let left = pixels[pos - 1]
-			let top = pixels[pos - width]
-			let topLeft = pixels[pos - width - 1]
-			// RFC 9649 Predictor transform: at the right edge the top-right neighbor is clamped
-			// to the pixel directly above the current pixel (never the current row's first pixel).
-			let topRight = if x + 1 < width { pixels[pos - width + 1] } else { top }
-			var pred: U32 = 0xFF000000 as U32
-			if mode == 0 {
-				pred = 0xFF000000 as U32
-			} else if mode == 1 {
-				pred = left
-			} else if mode == 2 {
-				pred = top
-			} else if mode == 3 {
-				pred = topRight
-			} else if mode == 4 {
-				pred = topLeft
-			} else if mode == 5 {
-				pred = Vp8lAverage2(Vp8lAverage2(left, topRight), top)
-			} else if mode == 6 {
-				pred = Vp8lAverage2(left, topLeft)
-			} else if mode == 7 {
-				pred = Vp8lAverage2(left, top)
-			} else if mode == 8 {
-				pred = Vp8lAverage2(topLeft, top)
-			} else if mode == 9 {
-				pred = Vp8lAverage2(top, topRight)
-			} else if mode == 10 {
-				pred = Vp8lAverage2(Vp8lAverage2(left, topLeft), Vp8lAverage2(top, topRight))
-			} else if mode == 11 {
-				pred = Vp8lSelectPredictor(left, top, topLeft)
-			} else if mode == 12 {
-				pred = Vp8lClampAddSubtractFull(left, top, topLeft)
-			} else if mode == 13 {
-				pred = Vp8lClampAddSubtractHalf(Vp8lAverage2(left, top), topLeft)
-			} else {
-				return .Err("webp: invalid predictor mode ${mode}")
-			}
-			pixels[pos] = Vp8lAddPixels(pixels[pos], pred)
-			x += 1
+@NoGC
+unsafe fun Vp8lApplyInversePredictorPtr(pixels: *U32, width: I64, height: I64, sizeBits: I64, predData: *U32) -> I64 {
+	unsafe {
+		let subW = Vp8lSubSampleSize(width, sizeBits)
+		// Pixel (0, 0) predicted from 0xFF000000.
+		*pixels = Vp8lAddPixels(*pixels, 0xFF000000 as U32)
+		// Top row y = 0, x > 0: predicted from left.
+		var x0: I64 = 1
+		for x0 < width {
+			*(pixels + x0) = Vp8lAddPixels(*(pixels + x0), *(pixels + x0 - 1))
+			x0 += 1
 		}
-		y += 1
+		// Remaining rows y >= 1.
+		var y: I64 = 1
+		for y < height {
+			let rowStart = y * width
+			// Left column x = 0: predicted from top.
+			*(pixels + rowStart) = Vp8lAddPixels(*(pixels + rowStart), *(pixels + rowStart - width))
+			let predRow = (y >> sizeBits) * subW
+			var x: I64 = 1
+			for x < width {
+				let pos = rowStart + x
+				let mode = (*(predData + predRow + (x >> sizeBits)) >> 8 as U32 & 0xFF as U32) as I64
+				let left = *(pixels + pos - 1)
+				let top = *(pixels + pos - width)
+				let topLeft = *(pixels + pos - width - 1)
+				// RFC 9649 Predictor transform: at the right edge the top-right neighbor is clamped
+				// to the pixel directly above the current pixel (never the current row's first pixel).
+				let topRight = if x + 1 < width { *(pixels + pos - width + 1) } else { top }
+				var pred: U32 = 0xFF000000 as U32
+				if mode == 0 {
+					pred = 0xFF000000 as U32
+				} else if mode == 1 {
+					pred = left
+				} else if mode == 2 {
+					pred = top
+				} else if mode == 3 {
+					pred = topRight
+				} else if mode == 4 {
+					pred = topLeft
+				} else if mode == 5 {
+					pred = Vp8lAverage2(Vp8lAverage2(left, topRight), top)
+				} else if mode == 6 {
+					pred = Vp8lAverage2(left, topLeft)
+				} else if mode == 7 {
+					pred = Vp8lAverage2(left, top)
+				} else if mode == 8 {
+					pred = Vp8lAverage2(topLeft, top)
+				} else if mode == 9 {
+					pred = Vp8lAverage2(top, topRight)
+				} else if mode == 10 {
+					pred = Vp8lAverage2(Vp8lAverage2(left, topLeft), Vp8lAverage2(top, topRight))
+				} else if mode == 11 {
+					pred = Vp8lSelectPredictor(left, top, topLeft)
+				} else if mode == 12 {
+					pred = Vp8lClampAddSubtractFull(left, top, topLeft)
+				} else if mode == 13 {
+					pred = Vp8lClampAddSubtractHalf(Vp8lAverage2(left, top), topLeft)
+				} else {
+					return mode
+				}
+				*(pixels + pos) = Vp8lAddPixels(*(pixels + pos), pred)
+				x += 1
+			}
+			y += 1
+		}
+		0
 	}
+}
+
+fun Vp8lApplyInversePredictor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, predData: List[U32]) -> Result[List[U32], String] {
+	var badMode: I64 = 0
+	fixed (pixels, predData) {
+		badMode = unsafe Vp8lApplyInversePredictorPtr(pixels.AsPtr(), width, height, sizeBits, predData.AsPtr())
+	}
+	if badMode != 0 { return .Err("webp: invalid predictor mode ${badMode}") }
 	.Ok(pixels)
 }
 
-fun Vp8lApplyInverseColor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, colorData: List[U32]) -> List[U32] {
-	let subW = Vp8lSubSampleSize(width, sizeBits)
-	var y: I64 = 0
-	for y < height {
-		let rowStart = y * width
-		let colorRow = (y >> sizeBits) * subW
-		var x: I64 = 0
-		for x < width {
-			let cte = colorData[colorRow + (x >> sizeBits)]
-			let greenToRed = (cte & 0xFF as U32) as I64
-			let greenToBlue = (cte >> 8 as U32 & 0xFF as U32) as I64
-			let redToBlue = (cte >> 16 as U32 & 0xFF as U32) as I64
-			let p = pixels[rowStart + x]
-			let a = (p >> 24 as U32 & 0xFF as U32) as I64
-			let r0 = (p >> 16 as U32 & 0xFF as U32) as I64
-			let g = (p >> 8 as U32 & 0xFF as U32) as I64
-			let b0 = (p & 0xFF as U32) as I64
-			let tmpRed = r0 + Vp8lColorTransformDelta(greenToRed, g) & 0xFF
-			let tmpBlue1 = b0 + Vp8lColorTransformDelta(greenToBlue, g) & 0xFF
-			let tmpBlue = tmpBlue1 + Vp8lColorTransformDelta(redToBlue, tmpRed) & 0xFF
-			pixels[rowStart + x] = Vp8lPackArgb(a, tmpRed, g, tmpBlue)
-			x += 1
+@NoGC
+unsafe fun Vp8lApplyInverseColorPtr(pixels: *U32, width: I64, height: I64, sizeBits: I64, colorData: *U32) {
+	unsafe {
+		let subW = Vp8lSubSampleSize(width, sizeBits)
+		var y: I64 = 0
+		for y < height {
+			let rowStart = y * width
+			let colorRow = (y >> sizeBits) * subW
+			var x: I64 = 0
+			for x < width {
+				let cte = *(colorData + colorRow + (x >> sizeBits))
+				let greenToRed = (cte & 0xFF as U32) as I64
+				let greenToBlue = (cte >> 8 as U32 & 0xFF as U32) as I64
+				let redToBlue = (cte >> 16 as U32 & 0xFF as U32) as I64
+				let p = *(pixels + rowStart + x)
+				let a = (p >> 24 as U32 & 0xFF as U32) as I64
+				let r0 = (p >> 16 as U32 & 0xFF as U32) as I64
+				let g = (p >> 8 as U32 & 0xFF as U32) as I64
+				let b0 = (p & 0xFF as U32) as I64
+				let tmpRed = r0 + Vp8lColorTransformDelta(greenToRed, g) & 0xFF
+				let tmpBlue1 = b0 + Vp8lColorTransformDelta(greenToBlue, g) & 0xFF
+				let tmpBlue = tmpBlue1 + Vp8lColorTransformDelta(redToBlue, tmpRed) & 0xFF
+				*(pixels + rowStart + x) = Vp8lPackArgb(a, tmpRed, g, tmpBlue)
+				x += 1
+			}
+			y += 1
 		}
-		y += 1
+	}
+}
+
+fun Vp8lApplyInverseColor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, colorData: List[U32]) -> List[U32] {
+	fixed (pixels, colorData) {
+		unsafe Vp8lApplyInverseColorPtr(pixels.AsPtr(), width, height, sizeBits, colorData.AsPtr())
 	}
 	pixels
 }
 
+@NoGC
+unsafe fun Vp8lApplyInverseSubtractGreenPtr(pixels: *U32, count: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < count {
+			let p = *(pixels + i)
+			let a = (p >> 24 as U32 & 0xFF as U32) as I64
+			let r = (p >> 16 as U32 & 0xFF as U32) as I64
+			let g = (p >> 8 as U32 & 0xFF as U32) as I64
+			let b = (p & 0xFF as U32) as I64
+			*(pixels + i) = Vp8lPackArgb(a, r + g & 0xFF, g, b + g & 0xFF)
+			i += 1
+		}
+	}
+}
+
 fun Vp8lApplyInverseSubtractGreen(pixels: List[U32]) -> List[U32] {
-	var i: I64 = 0
-	for i < pixels.Len() {
-		let p = pixels[i]
-		let a = (p >> 24 as U32 & 0xFF as U32) as I64
-		let r = (p >> 16 as U32 & 0xFF as U32) as I64
-		let g = (p >> 8 as U32 & 0xFF as U32) as I64
-		let b = (p & 0xFF as U32) as I64
-		pixels[i] = Vp8lPackArgb(a, r + g & 0xFF, g, b + g & 0xFF)
-		i += 1
+	fixed (pixels) {
+		unsafe Vp8lApplyInverseSubtractGreenPtr(pixels.AsPtr(), pixels.Len())
 	}
 	pixels
+}
+
+@NoGC
+unsafe fun Vp8lApplyInverseColorIndexingPtr(out: *U32, pixels: *U32, packedWidth: I64, origWidth: I64, height: I64, widthBits: I64, palette: *U32, colorTableSize: I64) {
+	unsafe {
+		let bitsPerPixel = 8 >> widthBits
+		let pixelMask = (1 << bitsPerPixel) - 1
+		let pixelsPerEntryMask = (1 << widthBits) - 1
+		var y: I64 = 0
+		for y < height {
+			let srcRow = y * packedWidth
+			let dstRow = y * origWidth
+			var x: I64 = 0
+			for x < origWidth {
+				let packed = *(pixels + srcRow + (x >> widthBits))
+				let green = (packed >> 8 as U32 & 0xFF as U32) as I64
+				let shift = (x & pixelsPerEntryMask) * bitsPerPixel
+				let idx = green >> shift & pixelMask
+				if idx < colorTableSize {
+					*(out + dstRow + x) = *(palette + idx)
+				} else {
+					*(out + dstRow + x) = 0 as U32
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
 }
 
 fun Vp8lApplyInverseColorIndexing(pixels: List[U32], packedWidth: I64, origWidth: I64, height: I64, widthBits: I64, palette: List[U32]) -> List[U32] {
 	let colorTableSize = palette.Len()
-	let out = AllocZeroU32(origWidth * height)
-	let bitsPerPixel = 8 >> widthBits
-	let pixelMask = (1 << bitsPerPixel) - 1
-	let pixelsPerEntryMask = (1 << widthBits) - 1
-	var y: I64 = 0
-	for y < height {
-		let srcRow = y * packedWidth
-		let dstRow = y * origWidth
-		var x: I64 = 0
-		for x < origWidth {
-			let packed = pixels[srcRow + (x >> widthBits)]
-			let green = (packed >> 8 as U32 & 0xFF as U32) as I64
-			let shift = (x & pixelsPerEntryMask) * bitsPerPixel
-			let idx = green >> shift & pixelMask
-			if idx < colorTableSize {
-				out[dstRow + x] = palette[idx]
-			} else {
-				out[dstRow + x] = 0 as U32
-			}
-			x += 1
-		}
-		y += 1
+	let outLen = origWidth * height
+	let out: List[U32] = List[U32].WithCapacity(outLen)
+	if outLen <= 0 { return out }
+	unsafe out.SetLen(outLen)
+	fixed (out, pixels, palette) {
+		unsafe Vp8lApplyInverseColorIndexingPtr(out.AsPtr(), pixels.AsPtr(), packedWidth, origWidth, height, widthBits, palette.AsPtr(), colorTableSize)
 	}
 	out
+}
+
+@NoGC
+unsafe fun Vp8lArgbToRgbaPtr(out: *U8, argb: *U32, count: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < count {
+			let p = *(argb + i)
+			let off = i * 4
+			*(out + off) = (p >> 16 as U32 & 0xFF as U32) as U8
+			*(out + off + 1) = (p >> 8 as U32 & 0xFF as U32) as U8
+			*(out + off + 2) = (p & 0xFF as U32) as U8
+			*(out + off + 3) = (p >> 24 as U32 & 0xFF as U32) as U8
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vp8lRgbaToArgbSubtractGreenPtr(argb: *U32, pixels: *U8, total: I64) -> Bool {
+	unsafe {
+		var alphaUsed = false
+		var i: I64 = 0
+		for i < total {
+			let off = i * 4
+			let r = *(pixels + off) as I64
+			let g = *(pixels + off + 1) as I64
+			let b = *(pixels + off + 2) as I64
+			let a = *(pixels + off + 3) as I64
+			if a != 255 {
+				alphaUsed = true
+			}
+			let subR = r - g & 0xFF
+			let subB = b - g & 0xFF
+			*(argb + i) = Vp8lPackArgb(a, subR, g, subB)
+			i += 1
+		}
+		alphaUsed
+	}
 }
 
 fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, String] {
@@ -1000,16 +1096,11 @@ fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, S
 	}
 
 	// Convert internal ARGB (0xAARRGGBB) to RGBA8 output bytes.
-	let out = AllocZeroBytes(width * height * 4)
-	var i: I64 = 0
-	for i < width * height {
-		let p = argb[i]
-		let off = i * 4
-		out[off] = (p >> 16 as U32 & 0xFF as U32) as U8
-		out[off + 1] = (p >> 8 as U32 & 0xFF as U32) as U8
-		out[off + 2] = (p & 0xFF as U32) as U8
-		out[off + 3] = (p >> 24 as U32 & 0xFF as U32) as U8
-		i += 1
+	let outLen = width * height * 4
+	let out: List[U8] = List[U8].WithCapacity(outLen)
+	unsafe out.SetLen(outLen)
+	fixed (out, argb) {
+		unsafe Vp8lArgbToRgbaPtr(out.AsPtr(), argb.AsPtr(), width * height)
 	}
 
 	.Ok(Image{ width: width; height: height; pixels: out })
@@ -1120,6 +1211,7 @@ struct Vp8lPrefixEnc {
 	extraVal: I64
 }
 
+@NoGC
 fun Vp8lEncodePrefixVal(val: I64) -> Vp8lPrefixEnc {
 	let v = val - 1
 	if v < 4 { return Vp8lPrefixEnc{ code: v; extraBits: 0; extraVal: 0 } }
@@ -1494,6 +1586,7 @@ fun Vp8lWriteHuffmanTree(bw: ^Vp8lBitWriter, freqs: List[I64]) -> Vp8lHuffEncTab
 	Vp8lBuildHuffEncFromLengths(codeLengths, VP8L_MAX_HUFF_BITS)
 }
 
+@NoGC
 fun Vp8lDistanceToPlaneCode(width: I64, dist: I64) -> I64 {
 	// Fast-path common 2D neighbors: directly above (0, 1) -> 1, left (1, 0) -> 2,
 	// upper-left (1, 1) -> 3, upper-right (-1, 1) -> 4.
@@ -1548,22 +1641,11 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 	let totalPixels = width * height
 
 	// Convert RGBA8 -> ARGB and apply SubtractGreen transform forward.
-	let argb = AllocZeroU32(totalPixels)
+	let argb: List[U32] = List[U32].WithCapacity(totalPixels)
+	unsafe argb.SetLen(totalPixels)
 	var alphaUsed = false
-	var i: I64 = 0
-	for i < totalPixels {
-		let off = i * 4
-		let r = img.pixels[off] as I64
-		let g = img.pixels[off + 1] as I64
-		let b = img.pixels[off + 2] as I64
-		let a = img.pixels[off + 3] as I64
-		if a != 255 {
-			alphaUsed = true
-		}
-		let subR = r - g & 0xFF
-		let subB = b - g & 0xFF
-		argb[i] = Vp8lPackArgb(a, subR, g, subB)
-		i += 1
+	fixed (argb, img.pixels) {
+		alphaUsed = unsafe Vp8lRgbaToArgbSubtractGreenPtr(argb.AsPtr(), img.pixels.AsPtr(), totalPixels)
 	}
 
 	// LZ77 match finding using a 2-pixel hash table + immediate 1-pixel RLE / top-row check.

@@ -1,6 +1,9 @@
 //! Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec
 //! and RGBA8 pixel buffer manipulation library.
 
+import core.bits
+import core.mem
+
 /// Maximum supported image dimension in pixels for safety against malformed headers.
 pub const MAX_IMAGE_DIMENSION: I64 = 16384
 
@@ -134,13 +137,9 @@ def Image {
 		}
 		let count = w * h
 		let pixels: List[U8] = List[U8].WithCapacity(count * 4)
-		var i: I64 = 0
-		for i < count {
-			pixels.Push(color.r)
-			pixels.Push(color.g)
-			pixels.Push(color.b)
-			pixels.Push(color.a)
-			i += 1
+		unsafe pixels.SetLen(count * 4)
+		fixed (pixels) {
+			unsafe FillColorPtr(pixels.AsPtr(), count, color)
 		}
 		Image{ width: w; height: h; pixels: pixels }
 	}
@@ -309,21 +308,14 @@ pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Imag
 /// Returns a horizontally mirrored copy of `img`.
 pub fun FlipHorizontal(img: Image) -> Image {
 	let src = img.pixels
-	let rowBytes = img.width * 4
-	let out: List[U8] = List[U8].WithCapacity(img.pixels.Len())
-	var y: I64 = 0
-	for y < img.height {
-		var srcIdx = y * rowBytes + rowBytes - 4
-		var x: I64 = 0
-		for x < img.width {
-			out.Push(src[srcIdx])
-			out.Push(src[srcIdx + 1])
-			out.Push(src[srcIdx + 2])
-			out.Push(src[srcIdx + 3])
-			srcIdx -= 4
-			x += 1
-		}
-		y += 1
+	let total = src.Len()
+	let out: List[U8] = List[U8].WithCapacity(total)
+	if img.width <= 0 || img.height <= 0 || total <= 0 {
+		return Image{ width: img.width; height: img.height; pixels: out }
+	}
+	unsafe out.SetLen(total)
+	fixed (src, out) {
+		unsafe FlipHorizontalPtr(out.AsPtr(), src.AsPtr(), img.width, img.height)
 	}
 	Image{ width: img.width; height: img.height; pixels: out }
 }
@@ -364,17 +356,10 @@ pub fun Blit(dst: Image, src: Image, dstX: I64, dstY: I64) {
 	let dstPixels = dst.pixels
 	let srcPixels = src.pixels
 	let copyBytes = copyW * 4
-	var y: I64 = 0
-	for y < copyH {
-		var srcIdx = ((srcOffY + y) * src.width + srcOffX) * 4
-		var dstIdx = ((startY + y) * dst.width + startX) * 4
-		var endSrc = srcIdx + copyBytes
-		for srcIdx < endSrc {
-			dstPixels[dstIdx] = srcPixels[srcIdx]
-			dstIdx += 1
-			srcIdx += 1
-		}
-		y += 1
+	let srcOff = (srcOffY * src.width + srcOffX) * 4
+	let dstOff = (startY * dst.width + startX) * 4
+	fixed (dstPixels, srcPixels) {
+		unsafe BlitRowsPtr(dstPixels.AsPtr(), srcPixels.AsPtr(), dst.width * 4, src.width * 4, copyBytes, copyH, dstOff, srcOff)
 	}
 }
 
@@ -397,21 +382,11 @@ pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image
 		dx += 1
 	}
 	let src = img.pixels
-	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(newWidth, newHeight))
-	var dy: I64 = 0
-	for dy < newHeight {
-		let sy = ClampI64(dy * img.height / newHeight, 0, img.height - 1)
-		let rowOff = sy * img.width
-		dx = 0
-		for dx < newWidth {
-			let idx = (rowOff + srcXMap[dx]) * 4
-			out.Push(src[idx])
-			out.Push(src[idx + 1])
-			out.Push(src[idx + 2])
-			out.Push(src[idx + 3])
-			dx += 1
-		}
-		dy += 1
+	let outBytes = newWidth * newHeight * 4
+	let out: List[U8] = List[U8].WithCapacity(outBytes)
+	unsafe out.SetLen(outBytes)
+	fixed (src, out, srcXMap) {
+		unsafe ResizeNearestPtr(out.AsPtr(), src.AsPtr(), img.width, img.height, newWidth, newHeight, srcXMap.AsPtr())
 	}
 	.Ok(Image{ width: newWidth; height: newHeight; pixels: out })
 }
@@ -428,12 +403,10 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
 	}
 	let maxX16 = (img.width - 1) * 65536
-	let maxY16 = (img.height - 1) * 65536
 	let src = img.pixels
-	// Precompute horizontal sample coordinates and weights once.
-	let x0Map: List[I64] = List[I64].WithCapacity(newWidth)
-	let x1Map: List[I64] = List[I64].WithCapacity(newWidth)
-	let fxMap: List[I64] = List[I64].WithCapacity(newWidth)
+	// Precompute horizontal sample coordinates and weights once (packed x0/x1/fx).
+	let xmap: List[I64] = List[I64].WithCapacity(newWidth * 3)
+	unsafe xmap.SetLen(newWidth * 3)
 	var dx: I64 = 0
 	for dx < newWidth {
 		var sx16: I64 = 0
@@ -442,50 +415,16 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 			sx16 = ClampI64(sx16, 0, maxX16)
 		}
 		let x0 = sx16 >> 16
-		x0Map.Push(x0)
-		x1Map.Push(if x0 + 1 < img.width { x0 + 1 } else { x0 })
-		fxMap.Push(sx16 & 0xFFFF)
+		xmap[dx * 3] = x0
+		xmap[dx * 3 + 1] = if x0 + 1 < img.width { x0 + 1 } else { x0 }
+		xmap[dx * 3 + 2] = sx16 & 0xFFFF
 		dx += 1
 	}
-	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(newWidth, newHeight))
-	var dy: I64 = 0
-	for dy < newHeight {
-		var sy16: I64 = 0
-		if img.height > 1 && newHeight > 1 {
-			sy16 = (2 * dy + 1) * img.height * 32768 / newHeight - 32768
-			sy16 = ClampI64(sy16, 0, maxY16)
-		}
-		let y0 = sy16 >> 16
-		let fy = sy16 & 0xFFFF
-		let y1 = if y0 + 1 < img.height { y0 + 1 } else { y0 }
-		let ify = 65536 - fy
-		let row0 = y0 * img.width
-		let row1 = y1 * img.width
-		var x: I64 = 0
-		for x < newWidth {
-			let x0 = x0Map[x]
-			let x1 = x1Map[x]
-			let fx = fxMap[x]
-			let ifx = 65536 - fx
-			let i00 = (row0 + x0) * 4
-			let i10 = (row0 + x1) * 4
-			let i01 = (row1 + x0) * 4
-			let i11 = (row1 + x1) * 4
-			var c: I64 = 0
-			for c < 4 {
-				let c00 = src[i00 + c] as I64
-				let c10 = src[i10 + c] as I64
-				let c01 = src[i01 + c] as I64
-				let c11 = src[i11 + c] as I64
-				let top8 = c00 * ifx + c10 * fx + 128 >> 8
-				let bot8 = c01 * ifx + c11 * fx + 128 >> 8
-				let v = top8 * ify + bot8 * fy + 8388608 >> 24
-				out.Push(ClampU8(v))
-				c += 1
-			}
-			x += 1
-		}
-		dy += 1
+	let outBytes = newWidth * newHeight * 4
+	let out: List[U8] = List[U8].WithCapacity(outBytes)
+	unsafe out.SetLen(outBytes)
+	fixed (src, out, xmap) {
+		unsafe ResizeBilinearPtr(out.AsPtr(), src.AsPtr(), img.width, img.height, newWidth, newHeight, xmap.AsPtr())
 	}
 	.Ok(Image{ width: newWidth; height: newHeight; pixels: out })
 }
@@ -494,27 +433,154 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 pub fun ToGrayscale(img: Image) -> Image {
 	let src = img.pixels
 	let count = img.width * img.height
-	let out: List[U8] = List[U8].WithCapacity(PixelCapacity(img.width, img.height))
-	var idx: I64 = 0
-	var i: I64 = 0
-	for i < count {
-		let r = src[idx] as I64
-		let g = src[idx + 1] as I64
-		let b = src[idx + 2] as I64
-		let a = src[idx + 3]
-		let luma = ClampU8(77 * r + 150 * g + 29 * b + 128 >> 8)
-		out.Push(luma)
-		out.Push(luma)
-		out.Push(luma)
-		out.Push(a)
-		idx += 4
-		i += 1
+	let outBytes = count * 4
+	let out: List[U8] = List[U8].WithCapacity(outBytes)
+	if count <= 0 || src.Len() < outBytes {
+		return Image{ width: img.width; height: img.height; pixels: out }
+	}
+	unsafe out.SetLen(outBytes)
+	fixed (src, out) {
+		unsafe ToGrayscalePtr(out.AsPtr(), src.AsPtr(), count)
 	}
 	Image{ width: img.width; height: img.height; pixels: out }
 }
 
+// --- @NoGC Raw Pixel Kernels ---
+
+@NoGC
+unsafe fun FillColorPtr(dst: *U8, count: I64, color: Color) {
+	unsafe {
+		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		var i: I64 = 0
+		for i < count {
+			*((dst + i * 4) as *U32) = packed
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun FlipHorizontalPtr(dst: *U8, src: *U8, width: I64, height: I64) {
+	unsafe {
+		let rowBytes = width * 4
+		var y: I64 = 0
+		for y < height {
+			var srcIdx = y * rowBytes + rowBytes - 4
+			var dstIdx = y * rowBytes
+			var x: I64 = 0
+			for x < width {
+				*((dst + dstIdx) as *U32) = *((src + srcIdx) as *U32)
+				srcIdx -= 4
+				dstIdx += 4
+				x += 1
+			}
+			y += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun BlitRowsPtr(dst: *U8, src: *U8, dstStride: I64, srcStride: I64, copyBytes: I64, copyH: I64, dstOff: I64, srcOff: I64) {
+	unsafe {
+		var y: I64 = 0
+		for y < copyH {
+			mem.Copy(dst + dstOff + y * dstStride, src + srcOff + y * srcStride, copyBytes)
+			y += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun ResizeNearestPtr(dst: *U8, src: *U8, srcW: I64, srcH: I64, newW: I64, newH: I64, xmap: *I64) {
+	unsafe {
+		var dy: I64 = 0
+		for dy < newH {
+			let sy = ClampI64(dy * srcH / newH, 0, srcH - 1)
+			let rowOff = sy * srcW
+			let dstRow = dy * newW * 4
+			var dx: I64 = 0
+			for dx < newW {
+				let idx = (rowOff + *(xmap + dx)) * 4
+				*((dst + dstRow + dx * 4) as *U32) = *((src + idx) as *U32)
+				dx += 1
+			}
+			dy += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun ResizeBilinearPtr(dst: *U8, src: *U8, srcW: I64, srcH: I64, newW: I64, newH: I64, xmap: *I64) {
+	unsafe {
+		let maxY16 = (srcH - 1) * 65536
+		var dy: I64 = 0
+		for dy < newH {
+			var sy16: I64 = 0
+			if srcH > 1 && newH > 1 {
+				sy16 = (2 * dy + 1) * srcH * 32768 / newH - 32768
+				sy16 = ClampI64(sy16, 0, maxY16)
+			}
+			let y0 = sy16 >> 16
+			let fy = sy16 & 0xFFFF
+			let y1 = if y0 + 1 < srcH { y0 + 1 } else { y0 }
+			let ify = 65536 - fy
+			let row0 = y0 * srcW
+			let row1 = y1 * srcW
+			let dstRow = dy * newW * 4
+			var x: I64 = 0
+			for x < newW {
+				let x0 = *(xmap + x * 3)
+				let x1 = *(xmap + x * 3 + 1)
+				let fx = *(xmap + x * 3 + 2)
+				let ifx = 65536 - fx
+				let i00 = (row0 + x0) * 4
+				let i10 = (row0 + x1) * 4
+				let i01 = (row1 + x0) * 4
+				let i11 = (row1 + x1) * 4
+				let dstOff = dstRow + x * 4
+				var c: I64 = 0
+				for c < 4 {
+					let c00 = *(src + i00 + c) as I64
+					let c10 = *(src + i10 + c) as I64
+					let c01 = *(src + i01 + c) as I64
+					let c11 = *(src + i11 + c) as I64
+					let top8 = c00 * ifx + c10 * fx + 128 >> 8
+					let bot8 = c01 * ifx + c11 * fx + 128 >> 8
+					let v = top8 * ify + bot8 * fy + 8388608 >> 24
+					*(dst + dstOff + c) = ClampU8(v)
+					c += 1
+				}
+				x += 1
+			}
+			dy += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun ToGrayscalePtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		var idx: I64 = 0
+		var i: I64 = 0
+		for i < count {
+			let r = *(src + idx) as I64
+			let g = *(src + idx + 1) as I64
+			let b = *(src + idx + 2) as I64
+			let a = *(src + idx + 3)
+			let luma = ClampU8(77 * r + 150 * g + 29 * b + 128 >> 8)
+			*(dst + idx) = luma
+			*(dst + idx + 1) = luma
+			*(dst + idx + 2) = luma
+			*(dst + idx + 3) = a
+			idx += 4
+			i += 1
+		}
+	}
+}
+
 // --- Shared Internal Helpers ---
 
+@NoGC
 fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
 	if v < lo {
 		lo
@@ -525,6 +591,7 @@ fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
 	}
 }
 
+@NoGC
 fun ClampU8(v: I64) -> U8 {
 	if v < 0 {
 		0 as U8
@@ -535,6 +602,7 @@ fun ClampU8(v: I64) -> U8 {
 	}
 }
 
+@NoGC
 fun MinI64(a: I64, b: I64) -> I64 {
 	if a < b {
 		a
@@ -543,6 +611,7 @@ fun MinI64(a: I64, b: I64) -> I64 {
 	}
 }
 
+@NoGC
 fun MaxI64(a: I64, b: I64) -> I64 {
 	if a > b {
 		a
@@ -551,6 +620,7 @@ fun MaxI64(a: I64, b: I64) -> I64 {
 	}
 }
 
+@NoGC
 fun AbsI64(v: I64) -> I64 {
 	if v < 0 {
 		-v
@@ -572,10 +642,9 @@ fun PixelCapacity(width: I64, height: I64) -> I64 {
 fun AllocZeroBytes(n: I64) -> List[U8] {
 	if n <= 0 { return [] }
 	let out: List[U8] = List[U8].WithCapacity(n)
-	var i: I64 = 0
-	for i < n {
-		out.Push(0 as U8)
-		i += 1
+	unsafe out.SetLen(n)
+	fixed (out) {
+		unsafe mem.Set(out.AsPtr(), 0 as U8, n)
 	}
 	out
 }
@@ -583,10 +652,9 @@ fun AllocZeroBytes(n: I64) -> List[U8] {
 fun AllocZeroI64(n: I64) -> List[I64] {
 	if n <= 0 { return [] }
 	let out: List[I64] = List[I64].WithCapacity(n)
-	var i: I64 = 0
-	for i < n {
-		out.Push(0)
-		i += 1
+	unsafe out.SetLen(n)
+	fixed (out) {
+		unsafe mem.Set(out.AsPtr() as *U8, 0 as U8, n * 8)
 	}
 	out
 }
@@ -594,20 +662,25 @@ fun AllocZeroI64(n: I64) -> List[I64] {
 fun AllocZeroU32(n: I64) -> List[U32] {
 	if n <= 0 { return [] }
 	let out: List[U32] = List[U32].WithCapacity(n)
-	var i: I64 = 0
-	for i < n {
-		out.Push(0 as U32)
-		i += 1
+	unsafe out.SetLen(n)
+	fixed (out) {
+		unsafe mem.Set(out.AsPtr() as *U8, 0 as U8, n * 4)
 	}
 	out
 }
 
 fun ReadU16BE(data: List[U8], off: I64) -> I64 {
-	data[off] as I64 << 8 | data[off + 1] as I64
+	match bits.ReadU16BE(data.AsSlice(), off) {
+		.Some(v) => v as I64
+		.None => panic "image: 16-bit big-endian read out of bounds"
+	}
 }
 
 fun ReadU32LE(data: List[U8], off: I64) -> I64 {
-	data[off] as I64 | data[off + 1] as I64 << 8 | data[off + 2] as I64 << 16 | data[off + 3] as I64 << 24
+	match bits.ReadU32LE(data.AsSlice(), off) {
+		.Some(v) => v as I64
+		.None => panic "image: 32-bit little-endian read out of bounds"
+	}
 }
 
 fun PushU16BE(out: List[U8], v: I64) {

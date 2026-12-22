@@ -9,304 +9,37 @@ const JPEG_SOF0: I64 = 0xC0
 const JPEG_SOF1: I64 = 0xC1
 const JPEG_DHT: I64 = 0xC4
 
-// ISSUE-037 workaround: use literal-initialized Channel locks instead of core.atomic
-// spinlocks so --race recognizes synchronization on the lazy table caches.
-fun JpegLockTry(lock: Channel[Bool]) -> Bool {
-	match lock.TrySend(true) {
-		.Ok => true
-		.Full => false
-		.Closed => false
-	}
-}
-
-fun JpegLockUnlock(lock: Channel[Bool]) {
-	_ = <-lock
-}
-
+// Static `.rodata` tables (zero heap allocation, `@NoGC` safe).
 // Zigzag index -> natural 8x8 index (row * 8 + col).
-fun BuildJpegZigzagTable() -> List[I64] {
-	[0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
-}
-
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-020 (non-blocking lazy table initialization).
-/// Shared lazy-init slot for the JPEG zigzag table (also testable in isolation).
-struct JpegZigzagSlot {
-	lock: Channel[Bool]
-	cache: ?List[I64]
-}
-
-// ISSUE-025/037 workaround: separate literal-initialized globals for dependency-safe
-// lazy init; the channel lock is visible to the --race detector.
-let jpegZigzagGlobalLock: Channel[Bool] = Channel[Bool].New(1)
-unsafe var jpegZigzagGlobalCache: ?List[I64] = .None
-
-def JpegZigzagSlot {
-	fun Get(var self) -> List[I64] {
-		// Every cache read and write happens while holding the channel lock so publication
-		// is properly synchronized. If the lock is contended, do not spin (cooperative
-		// coroutines could deadlock on the owner) and do not read the cache unlocked:
-		// instead build an independent table for this caller.
-		if JpegLockTry(self.lock) {
-			match self.cache {
-				.Some(v) => {
-					JpegLockUnlock(self.lock)
-					return v
-				}
-				.None => {}
-			}
-			let built = BuildJpegZigzagTable()
-			self.cache = .Some(built)
-			JpegLockUnlock(self.lock)
-			return built
-		}
-		BuildJpegZigzagTable()
-	}
-}
-
-fun JpegZigzagTable() -> List[I64] {
-	if JpegLockTry(jpegZigzagGlobalLock) {
-		let cached = unsafe { jpegZigzagGlobalCache }
-		if let .Some(v) = cached {
-			JpegLockUnlock(jpegZigzagGlobalLock)
-			return v
-		}
-		let built = BuildJpegZigzagTable()
-		unsafe {
-			jpegZigzagGlobalCache = .Some(built)
-		}
-		JpegLockUnlock(jpegZigzagGlobalLock)
-		return built
-	}
-	BuildJpegZigzagTable()
-}
+const JPEG_ZIGZAG: Slice[I64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 
 // 15-bit fixed-point cosine matrix: round(0.5 * C(u) * cos((2x+1)*u*pi/16) * 32768).
-fun BuildJpegDctCosTable() -> List[I64] {
-	[11585, 11585, 11585, 11585, 11585, 11585, 11585, 11585, 16069, 13623, 9102, 3196, -3196, -9102, -13623, -16069, 15137, 6270, -6270, -15137, -15137, -6270, 6270, 15137, 13623, -3196, -16069, -9102, 9102, 16069, 3196, -13623, 11585, -11585, -11585, 11585, 11585, -11585, -11585, 11585, 9102, -16069, 3196, 13623, -13623, -3196, 16069, -9102, 6270, -15137, 15137, -6270, -6270, 15137, -15137, 6270, 3196, -9102, 13623, -16069, 16069, -13623, 9102, -3196]
-}
-
-/// Shared lazy-init slot for the JPEG DCT cosine table (also testable in isolation).
-struct JpegCosSlot {
-	lock: Channel[Bool]
-	cache: ?List[I64]
-}
-
-// ISSUE-025/037 workaround: separate literal-initialized globals with a channel lock.
-let jpegCosGlobalLock: Channel[Bool] = Channel[Bool].New(1)
-unsafe var jpegCosGlobalCache: ?List[I64] = .None
-
-def JpegCosSlot {
-	fun Get(var self) -> List[I64] {
-		// Lock-only cache access (non-blocking fallback table when contended), matching
-		// the zigzag slot so publication is race-free and never spins on the owner.
-		if JpegLockTry(self.lock) {
-			match self.cache {
-				.Some(v) => {
-					JpegLockUnlock(self.lock)
-					return v
-				}
-				.None => {}
-			}
-			let built = BuildJpegDctCosTable()
-			self.cache = .Some(built)
-			JpegLockUnlock(self.lock)
-			return built
-		}
-		BuildJpegDctCosTable()
-	}
-}
-
-fun JpegDctCosTable() -> List[I64] {
-	if JpegLockTry(jpegCosGlobalLock) {
-		let cached = unsafe { jpegCosGlobalCache }
-		if let .Some(v) = cached {
-			JpegLockUnlock(jpegCosGlobalLock)
-			return v
-		}
-		let built = BuildJpegDctCosTable()
-		unsafe {
-			jpegCosGlobalCache = .Some(built)
-		}
-		JpegLockUnlock(jpegCosGlobalLock)
-		return built
-	}
-	BuildJpegDctCosTable()
-}
-
-@When(BuildTarget.IS_TEST)
-/// Creates a fresh cold JPEG zigzag slot for concurrent initialization tests.
-pub fun NewJpegZigzagSlotForTest() -> ^JpegZigzagSlot {
-	box JpegZigzagSlot{ lock: Channel[Bool].New(1); cache: .None }
-}
-
-@When(BuildTarget.IS_TEST)
-/// Loads through a provided zigzag slot and verifies it is a complete 64-entry permutation.
-pub fun JpegZigzagCheckSlotForTest(slot: ^JpegZigzagSlot) -> Bool {
-	let t = slot.Get()
-	if t.Len() != 64 { return false }
-	let seen = AllocZeroI64(64)
-	var i: I64 = 0
-	for i < 64 {
-		let v = t[i]
-		if v < 0 || v >= 64 || seen[v] != 0 { return false }
-		seen[v] = 1
-		i += 1
-	}
-	true
-}
-
-@When(BuildTarget.IS_TEST)
-/// Attempts to acquire the production zigzag atomic-cache guard for contention tests.
-/// When `clearCache` is true, resets the production cache under the guard.
-pub fun JpegZigzagGlobalTryLockForTest(clearCache: Bool) -> Bool {
-	if JpegLockTry(jpegZigzagGlobalLock) {
-		if clearCache {
-			unsafe {
-				jpegZigzagGlobalCache = .None
-			}
-		}
-		true
-	} else {
-		false
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the production zigzag atomic-cache guard acquired for tests.
-pub fun JpegZigzagGlobalUnlockForTest() {
-	JpegLockUnlock(jpegZigzagGlobalLock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Reports whether the production zigzag atomic cache has been populated.
-pub fun JpegZigzagGlobalCacheLoadedForTest() -> Bool {
-	unsafe {
-		match jpegZigzagGlobalCache {
-			.Some(_) => true
-			.None => false
-		}
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Calls the production zigzag atomic-cache path and verifies the returned table matches the canonical zigzag table.
-pub fun JpegZigzagProductionTableValidForTest() -> Bool {
-	let actual = JpegZigzagTable()
-	let expected = BuildJpegZigzagTable()
-	if actual.Len() != 64 { return false }
-	var i: I64 = 0
-	for i < 64 {
-		if actual[i] != expected[i] { return false }
-		i += 1
-	}
-	true
-}
-
-@When(BuildTarget.IS_TEST)
-/// Creates a fresh cold JPEG DCT cosine slot for concurrent initialization tests.
-pub fun NewJpegCosSlotForTest() -> ^JpegCosSlot {
-	box JpegCosSlot{ lock: Channel[Bool].New(1); cache: .None }
-}
-
-@When(BuildTarget.IS_TEST)
-/// Acquires the JPEG zigzag slot lock for contention/fallback tests.
-pub fun JpegZigzagTryLockSlotForTest(slot: ^JpegZigzagSlot) -> Bool {
-	JpegLockTry(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the JPEG zigzag slot lock acquired via `JpegZigzagTryLockSlotForTest`.
-pub fun JpegZigzagUnlockSlotForTest(slot: ^JpegZigzagSlot) {
-	JpegLockUnlock(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Acquires the JPEG cosine slot lock for contention/fallback tests.
-pub fun JpegCosTryLockSlotForTest(slot: ^JpegCosSlot) -> Bool {
-	JpegLockTry(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the JPEG cosine slot lock acquired via `JpegCosTryLockSlotForTest`.
-pub fun JpegCosUnlockSlotForTest(slot: ^JpegCosSlot) {
-	JpegLockUnlock(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Loads through a provided cosine slot and verifies all 64 entries match the canonical table.
-pub fun JpegCosCheckSlotForTest(slot: ^JpegCosSlot) -> Bool {
-	let t = slot.Get()
-	if t.Len() != 64 { return false }
-	let expected = BuildJpegDctCosTable()
-	var i: I64 = 0
-	for i < 64 {
-		if t[i] != expected[i] { return false }
-		i += 1
-	}
-	true
-}
-
-@When(BuildTarget.IS_TEST)
-/// Attempts to acquire the production DCT cosine atomic-cache guard for contention tests.
-/// When `clearCache` is true, resets the production cache under the guard.
-pub fun JpegCosGlobalTryLockForTest(clearCache: Bool) -> Bool {
-	if JpegLockTry(jpegCosGlobalLock) {
-		if clearCache {
-			unsafe {
-				jpegCosGlobalCache = .None
-			}
-		}
-		true
-	} else {
-		false
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the production DCT cosine atomic-cache guard acquired for tests.
-pub fun JpegCosGlobalUnlockForTest() {
-	JpegLockUnlock(jpegCosGlobalLock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Reports whether the production DCT cosine atomic cache has been populated.
-pub fun JpegCosGlobalCacheLoadedForTest() -> Bool {
-	unsafe {
-		match jpegCosGlobalCache {
-			.Some(_) => true
-			.None => false
-		}
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Calls the production DCT cosine atomic-cache path and verifies all entries match the canonical table.
-pub fun JpegCosProductionTableValidForTest() -> Bool {
-	let actual = JpegDctCosTable()
-	let expected = BuildJpegDctCosTable()
-	if actual.Len() != expected.Len() { return false }
-	var i: I64 = 0
-	for i < actual.Len() {
-		if actual[i] != expected[i] { return false }
-		i += 1
-	}
-	true
-}
+const JPEG_DCT_COS: Slice[I64] = [11585, 11585, 11585, 11585, 11585, 11585, 11585, 11585, 16069, 13623, 9102, 3196, -3196, -9102, -13623, -16069, 15137, 6270, -6270, -15137, -15137, -6270, 6270, 15137, 13623, -3196, -16069, -9102, 9102, 16069, 3196, -13623, 11585, -11585, -11585, 11585, 11585, -11585, -11585, 11585, 9102, -16069, 3196, 13623, -13623, -3196, 16069, -9102, 6270, -15137, 15137, -6270, -6270, 15137, -15137, 6270, 3196, -9102, 13623, -16069, 16069, -13623, 9102, -3196]
 
 // ITU-T T.81 Annex K.1 standard luminance quantization table (natural order).
-const JPEG_STD_LUMA_QUANT: List[I64] = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+const JPEG_STD_LUMA_QUANT: Slice[I64] = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
 
 // ITU-T T.81 Annex K.1 standard chrominance quantization table (natural order).
-const JPEG_STD_CHROMA_QUANT: List[I64] = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
+const JPEG_STD_CHROMA_QUANT: Slice[I64] = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
 
-const JPEG_STD_DC_LUMA_BITS: List[I64] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
-const JPEG_STD_DC_LUMA_VALS: List[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-const JPEG_STD_DC_CHROMA_BITS: List[I64] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
-const JPEG_STD_DC_CHROMA_VALS: List[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-const JPEG_STD_AC_LUMA_BITS: List[I64] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
-const JPEG_STD_AC_LUMA_VALS: List[I64] = [0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
-const JPEG_STD_AC_CHROMA_BITS: List[I64] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
-const JPEG_STD_AC_CHROMA_VALS: List[I64] = [0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0, 0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
+const JPEG_STD_DC_LUMA_BITS: Slice[I64] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+const JPEG_STD_DC_LUMA_VALS: Slice[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const JPEG_STD_DC_CHROMA_BITS: Slice[I64] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+const JPEG_STD_DC_CHROMA_VALS: Slice[I64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const JPEG_STD_AC_LUMA_BITS: Slice[I64] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+const JPEG_STD_AC_LUMA_VALS: Slice[I64] = [0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
+const JPEG_STD_AC_CHROMA_BITS: Slice[I64] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+const JPEG_STD_AC_CHROMA_VALS: Slice[I64] = [0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0, 0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA]
+
+// Precomputed canonical Huffman encode tables for the ITU-T T.81 Annex K.1 tables.
+const JPEG_STD_DC_LUMA_CODES: Slice[I64] = [0, 2, 3, 4, 5, 6, 14, 30, 62, 126, 254, 510]
+const JPEG_STD_DC_LUMA_LENS: Slice[I64] = [2, 3, 3, 3, 3, 3, 4, 5, 6, 7, 8, 9]
+const JPEG_STD_DC_CHROMA_CODES: Slice[I64] = [0, 1, 2, 6, 14, 30, 62, 126, 254, 510, 1022, 2046]
+const JPEG_STD_DC_CHROMA_LENS: Slice[I64] = [2, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const JPEG_STD_AC_LUMA_CODES: Slice[I64] = [10, 0, 1, 4, 11, 26, 120, 248, 1014, 65410, 65411, 0, 0, 0, 0, 0, 0, 12, 27, 121, 502, 2038, 65412, 65413, 65414, 65415, 65416, 0, 0, 0, 0, 0, 0, 28, 249, 1015, 4084, 65417, 65418, 65419, 65420, 65421, 65422, 0, 0, 0, 0, 0, 0, 58, 503, 4085, 65423, 65424, 65425, 65426, 65427, 65428, 65429, 0, 0, 0, 0, 0, 0, 59, 1016, 65430, 65431, 65432, 65433, 65434, 65435, 65436, 65437, 0, 0, 0, 0, 0, 0, 122, 2039, 65438, 65439, 65440, 65441, 65442, 65443, 65444, 65445, 0, 0, 0, 0, 0, 0, 123, 4086, 65446, 65447, 65448, 65449, 65450, 65451, 65452, 65453, 0, 0, 0, 0, 0, 0, 250, 4087, 65454, 65455, 65456, 65457, 65458, 65459, 65460, 65461, 0, 0, 0, 0, 0, 0, 504, 32704, 65462, 65463, 65464, 65465, 65466, 65467, 65468, 65469, 0, 0, 0, 0, 0, 0, 505, 65470, 65471, 65472, 65473, 65474, 65475, 65476, 65477, 65478, 0, 0, 0, 0, 0, 0, 506, 65479, 65480, 65481, 65482, 65483, 65484, 65485, 65486, 65487, 0, 0, 0, 0, 0, 0, 1017, 65488, 65489, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 0, 0, 0, 0, 0, 0, 1018, 65497, 65498, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 0, 0, 0, 0, 0, 0, 2040, 65506, 65507, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 0, 0, 0, 0, 0, 0, 65515, 65516, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 0, 0, 0, 0, 0, 2041, 65525, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534]
+const JPEG_STD_AC_LUMA_LENS: Slice[I64] = [4, 2, 2, 3, 4, 5, 7, 8, 10, 16, 16, 0, 0, 0, 0, 0, 0, 4, 5, 7, 9, 11, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 5, 8, 10, 12, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 6, 9, 12, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 6, 10, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 7, 12, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 8, 12, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 15, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 10, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 10, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16]
+const JPEG_STD_AC_CHROMA_CODES: Slice[I64] = [0, 1, 4, 10, 24, 25, 56, 120, 500, 1014, 4084, 0, 0, 0, 0, 0, 0, 11, 57, 246, 501, 2038, 4085, 65416, 65417, 65418, 65419, 0, 0, 0, 0, 0, 0, 26, 247, 1015, 4086, 32706, 65420, 65421, 65422, 65423, 65424, 0, 0, 0, 0, 0, 0, 27, 248, 1016, 4087, 65425, 65426, 65427, 65428, 65429, 65430, 0, 0, 0, 0, 0, 0, 58, 502, 65431, 65432, 65433, 65434, 65435, 65436, 65437, 65438, 0, 0, 0, 0, 0, 0, 59, 1017, 65439, 65440, 65441, 65442, 65443, 65444, 65445, 65446, 0, 0, 0, 0, 0, 0, 121, 2039, 65447, 65448, 65449, 65450, 65451, 65452, 65453, 65454, 0, 0, 0, 0, 0, 0, 122, 2040, 65455, 65456, 65457, 65458, 65459, 65460, 65461, 65462, 0, 0, 0, 0, 0, 0, 249, 65463, 65464, 65465, 65466, 65467, 65468, 65469, 65470, 65471, 0, 0, 0, 0, 0, 0, 503, 65472, 65473, 65474, 65475, 65476, 65477, 65478, 65479, 65480, 0, 0, 0, 0, 0, 0, 504, 65481, 65482, 65483, 65484, 65485, 65486, 65487, 65488, 65489, 0, 0, 0, 0, 0, 0, 505, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 65497, 65498, 0, 0, 0, 0, 0, 0, 506, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 65506, 65507, 0, 0, 0, 0, 0, 0, 2041, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 65515, 65516, 0, 0, 0, 0, 0, 0, 16352, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 65525, 0, 0, 0, 0, 0, 1018, 32707, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534]
+const JPEG_STD_AC_CHROMA_LENS: Slice[I64] = [2, 2, 3, 4, 5, 5, 6, 7, 9, 10, 12, 0, 0, 0, 0, 0, 0, 4, 6, 8, 9, 11, 12, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 5, 8, 10, 12, 15, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 5, 8, 10, 12, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 6, 9, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 6, 10, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 8, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 14, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 10, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16]
 
 struct JpegHuffDec {
 	defined: Bool
@@ -563,6 +296,7 @@ fun JpegBrConsumeRestart(br: ^JpegBitReader, expectedRst: I64) -> Result[Bool, S
 	.Ok(true)
 }
 
+@NoGC
 fun JpegSignExtend(v: I64, bits: I64) -> I64 {
 	if bits <= 0 { return 0 }
 	let half = 1 << bits - 1
@@ -573,78 +307,96 @@ fun JpegSignExtend(v: I64, bits: I64) -> I64 {
 	}
 }
 
-fun JpegIdct8x8(coeffs: List[I64], cosTbl: List[I64], outBlock: List[I64], tmp: List[I64]) {
-	var y: I64 = 0
-	for y < 8 {
-		let rowOff = y * 8
-		var x: I64 = 0
-		for x < 8 {
-			var sum: I64 = 0
-			var u: I64 = 0
-			for u < 8 {
-				sum += coeffs[rowOff + u] * cosTbl[u * 8 + x]
-				u += 1
-			}
-			tmp[rowOff + x] = sum + 1024 >> 11
-			x += 1
-		}
-		y += 1
-	}
-	var x2: I64 = 0
-	for x2 < 8 {
-		var y2: I64 = 0
-		for y2 < 8 {
-			var sum: I64 = 0
-			var v: I64 = 0
-			for v < 8 {
-				sum += tmp[v * 8 + x2] * cosTbl[v * 8 + y2]
-				v += 1
-			}
-			let sample = (sum + 262144 >> 19) + 128
-			outBlock[y2 * 8 + x2] = ClampI64(sample, 0, 255)
-			y2 += 1
-		}
-		x2 += 1
-	}
-}
-
-fun JpegFdct8x8(samples: List[I64], cosTbl: List[I64], outCoeffs: List[I64], tmp: List[I64]) {
-	var y: I64 = 0
-	for y < 8 {
-		let rowOff = y * 8
-		var u: I64 = 0
-		for u < 8 {
-			let cosRow = u * 8
-			var sum: I64 = 0
+@NoGC
+unsafe fun JpegIdct8x8Ptr(coeffs: *I64, cosTbl: *I64, outBlock: *I64, tmp: *I64) {
+	unsafe {
+		var y: I64 = 0
+		for y < 8 {
+			let rowOff = y * 8
 			var x: I64 = 0
 			for x < 8 {
-				sum += samples[rowOff + x] * cosTbl[cosRow + x]
+				var sum: I64 = 0
+				var u: I64 = 0
+				for u < 8 {
+					sum += *(coeffs + rowOff + u) * *(cosTbl + u * 8 + x)
+					u += 1
+				}
+				*(tmp + rowOff + x) = sum + 1024 >> 11
 				x += 1
 			}
-			tmp[rowOff + u] = sum + 1024 >> 11
-			u += 1
+			y += 1
 		}
-		y += 1
-	}
-	var u2: I64 = 0
-	for u2 < 8 {
-		var v: I64 = 0
-		for v < 8 {
-			let cosRow = v * 8
-			var sum: I64 = 0
+		var x2: I64 = 0
+		for x2 < 8 {
 			var y2: I64 = 0
 			for y2 < 8 {
-				sum += tmp[y2 * 8 + u2] * cosTbl[cosRow + y2]
+				var sum: I64 = 0
+				var v: I64 = 0
+				for v < 8 {
+					sum += *(tmp + v * 8 + x2) * *(cosTbl + v * 8 + y2)
+					v += 1
+				}
+				let sample = (sum + 262144 >> 19) + 128
+				*(outBlock + y2 * 8 + x2) = ClampI64(sample, 0, 255)
 				y2 += 1
 			}
-			outCoeffs[v * 8 + u2] = sum + 262144 >> 19
-			v += 1
+			x2 += 1
 		}
-		u2 += 1
 	}
 }
 
-fun JpegDecodeBlock(br: ^JpegBitReader, dcTbl: JpegHuffDec, acTbl: JpegHuffDec, qtable: List[I64], zigzag: List[I64], cosTbl: List[I64], dcPred: I64, outBlock: List[I64], coeffs: List[I64], idctTmp: List[I64]) -> Result[I64, String] {
+fun JpegIdct8x8(coeffs: List[I64], cosTbl: Slice[I64], outBlock: List[I64], tmp: List[I64]) {
+	fixed (coeffs, cosTbl, outBlock, tmp) {
+		unsafe JpegIdct8x8Ptr(coeffs.AsPtr(), cosTbl.AsPtr(), outBlock.AsPtr(), tmp.AsPtr())
+	}
+}
+
+@NoGC
+unsafe fun JpegFdct8x8Ptr(samples: *I64, cosTbl: *I64, outCoeffs: *I64, tmp: *I64) {
+	unsafe {
+		var y: I64 = 0
+		for y < 8 {
+			let rowOff = y * 8
+			var u: I64 = 0
+			for u < 8 {
+				let cosRow = u * 8
+				var sum: I64 = 0
+				var x: I64 = 0
+				for x < 8 {
+					sum += *(samples + rowOff + x) * *(cosTbl + cosRow + x)
+					x += 1
+				}
+				*(tmp + rowOff + u) = sum + 1024 >> 11
+				u += 1
+			}
+			y += 1
+		}
+		var u2: I64 = 0
+		for u2 < 8 {
+			var v: I64 = 0
+			for v < 8 {
+				let cosRow = v * 8
+				var sum: I64 = 0
+				var y2: I64 = 0
+				for y2 < 8 {
+					sum += *(tmp + y2 * 8 + u2) * *(cosTbl + cosRow + y2)
+					y2 += 1
+				}
+				*(outCoeffs + v * 8 + u2) = sum + 262144 >> 19
+				v += 1
+			}
+			u2 += 1
+		}
+	}
+}
+
+fun JpegFdct8x8(samples: List[I64], cosTbl: Slice[I64], outCoeffs: List[I64], tmp: List[I64]) {
+	fixed (samples, cosTbl, outCoeffs, tmp) {
+		unsafe JpegFdct8x8Ptr(samples.AsPtr(), cosTbl.AsPtr(), outCoeffs.AsPtr(), tmp.AsPtr())
+	}
+}
+
+fun JpegDecodeBlock(br: ^JpegBitReader, dcTbl: JpegHuffDec, acTbl: JpegHuffDec, qtable: List[I64], zigzag: Slice[I64], cosTbl: Slice[I64], dcPred: I64, outBlock: List[I64], coeffs: List[I64], idctTmp: List[I64]) -> Result[I64, String] {
 	var zi: I64 = 0
 	for zi < 64 {
 		coeffs[zi] = 0
@@ -950,8 +702,6 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 			let mcuRows = (height + mcuH - 1) / mcuH
 			let totalMcus = mcuCols * mcuRows
 
-			let zigzag = JpegZigzagTable()
-			let cosTbl = JpegDctCosTable()
 			let pixels = AllocZeroBytes(width * height * 4)
 			let br = JpegBitReaderNew(data, pos)
 			let dcPreds = AllocZeroI64(comps.Len())
@@ -1008,7 +758,7 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 						for by < comp.vSamp {
 							var bx: I64 = 0
 							for bx < comp.hSamp {
-								let nextDc = match JpegDecodeBlock(br, dcTables[comp.dcTableId], acTables[comp.acTableId], qtables[comp.qtId], zigzag, cosTbl, dcPreds[ci], blockBuf, coeffsBuf, idctTmp) {
+								let nextDc = match JpegDecodeBlock(br, dcTables[comp.dcTableId], acTables[comp.acTableId], qtables[comp.qtId], JPEG_ZIGZAG, JPEG_DCT_COS, dcPreds[ci], blockBuf, coeffsBuf, idctTmp) {
 									.Ok(v) => v
 									.Err(e) => return .Err(e)
 								}
@@ -1138,30 +888,8 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 // --- Baseline JPEG Encoder ---
 
 struct JpegHuffEnc {
-	codes: List[I64]
-	lens: List[I64]
-}
-
-fun BuildJpegHuffEnc(bits: List[I64], vals: List[I64]) -> JpegHuffEnc {
-	let codes = AllocZeroI64(256)
-	let lens = AllocZeroI64(256)
-	var code: I64 = 0
-	var idx: I64 = 0
-	var length: I64 = 1
-	for length <= 16 {
-		var c: I64 = 0
-		for c < bits[length - 1] {
-			let sym = vals[idx]
-			codes[sym] = code
-			lens[sym] = length
-			code += 1
-			idx += 1
-			c += 1
-		}
-		code = code << 1
-		length += 1
-	}
-	JpegHuffEnc{ codes: codes; lens: lens }
+	codes: Slice[I64]
+	lens: Slice[I64]
 }
 
 struct JpegStdEncTables {
@@ -1171,141 +899,14 @@ struct JpegStdEncTables {
 	acChroma: JpegHuffEnc
 }
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-020 (non-blocking lazy table initialization).
-struct JpegStdEncSlot {
-	lock: Channel[Bool]
-	cache: ?JpegStdEncTables
-}
-
-// ISSUE-025/037 workaround: separate literal-initialized globals with a channel lock.
-let jpegStdEncGlobalLock: Channel[Bool] = Channel[Bool].New(1)
-unsafe var jpegStdEncGlobalCache: ?JpegStdEncTables = .None
-
-fun BuildJpegStdEncTables() -> JpegStdEncTables {
-	JpegStdEncTables{
-		dcLuma: BuildJpegHuffEnc(JPEG_STD_DC_LUMA_BITS, JPEG_STD_DC_LUMA_VALS)
-		acLuma: BuildJpegHuffEnc(JPEG_STD_AC_LUMA_BITS, JPEG_STD_AC_LUMA_VALS)
-		dcChroma: BuildJpegHuffEnc(JPEG_STD_DC_CHROMA_BITS, JPEG_STD_DC_CHROMA_VALS)
-		acChroma: BuildJpegHuffEnc(JPEG_STD_AC_CHROMA_BITS, JPEG_STD_AC_CHROMA_VALS)
-	}
-}
-
-def JpegStdEncSlot {
-	fun Get(var self) -> JpegStdEncTables {
-		if JpegLockTry(self.lock) {
-			match self.cache {
-				.Some(v) => {
-					JpegLockUnlock(self.lock)
-					return v
-				}
-				.None => {}
-			}
-			let built = BuildJpegStdEncTables()
-			self.cache = .Some(built)
-			JpegLockUnlock(self.lock)
-			return built
-		}
-		BuildJpegStdEncTables()
-	}
-}
-
+// Standard encoder tables are static `.rodata` slices: zero allocation and lock-free.
 fun JpegStdEncTablesGet() -> JpegStdEncTables {
-	if JpegLockTry(jpegStdEncGlobalLock) {
-		let cached = unsafe { jpegStdEncGlobalCache }
-		if let .Some(v) = cached {
-			JpegLockUnlock(jpegStdEncGlobalLock)
-			return v
-		}
-		let built = BuildJpegStdEncTables()
-		unsafe {
-			jpegStdEncGlobalCache = .Some(built)
-		}
-		JpegLockUnlock(jpegStdEncGlobalLock)
-		return built
+	JpegStdEncTables{
+		dcLuma: JpegHuffEnc{ codes: JPEG_STD_DC_LUMA_CODES; lens: JPEG_STD_DC_LUMA_LENS }
+		acLuma: JpegHuffEnc{ codes: JPEG_STD_AC_LUMA_CODES; lens: JPEG_STD_AC_LUMA_LENS }
+		dcChroma: JpegHuffEnc{ codes: JPEG_STD_DC_CHROMA_CODES; lens: JPEG_STD_DC_CHROMA_LENS }
+		acChroma: JpegHuffEnc{ codes: JPEG_STD_AC_CHROMA_CODES; lens: JPEG_STD_AC_CHROMA_LENS }
 	}
-	BuildJpegStdEncTables()
-}
-
-@When(BuildTarget.IS_TEST)
-/// Creates a fresh cold standard-encoder Huffman slot for concurrent initialization tests.
-pub fun NewJpegStdEncSlotForTest() -> ^JpegStdEncSlot {
-	box JpegStdEncSlot{ lock: Channel[Bool].New(1); cache: .None }
-}
-
-@When(BuildTarget.IS_TEST)
-/// Acquires the JPEG standard-encoder slot lock for contention/fallback tests.
-pub fun JpegStdEncTryLockSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
-	JpegLockTry(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the JPEG standard-encoder slot lock acquired via `JpegStdEncTryLockSlotForTest`.
-pub fun JpegStdEncUnlockSlotForTest(slot: ^JpegStdEncSlot) {
-	JpegLockUnlock(slot.lock)
-}
-
-@When(BuildTarget.IS_TEST)
-fun JpegHuffEncMatches(a: JpegHuffEnc, b: JpegHuffEnc) -> Bool {
-	if a.codes.Len() != b.codes.Len() || a.lens.Len() != b.lens.Len() {
-		return false
-	}
-	var i: I64 = 0
-	for i < a.codes.Len() {
-		if a.codes[i] != b.codes[i] || a.lens[i] != b.lens[i] { return false }
-		i += 1
-	}
-	true
-}
-
-@When(BuildTarget.IS_TEST)
-fun JpegStdEncTablesValidForTest(t: JpegStdEncTables) -> Bool {
-	let expected = BuildJpegStdEncTables()
-	JpegHuffEncMatches(t.dcLuma, expected.dcLuma) && JpegHuffEncMatches(t.acLuma, expected.acLuma) && JpegHuffEncMatches(t.dcChroma, expected.dcChroma) && JpegHuffEncMatches(t.acChroma, expected.acChroma)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Loads through a provided standard-encoder slot and verifies all four tables match the canonical build.
-pub fun JpegStdEncCheckSlotForTest(slot: ^JpegStdEncSlot) -> Bool {
-	JpegStdEncTablesValidForTest(slot.Get())
-}
-
-@When(BuildTarget.IS_TEST)
-/// Attempts to acquire the production standard-encoder atomic-cache guard for contention tests.
-/// When `clearCache` is true, resets the production cache under the guard.
-pub fun JpegStdEncGlobalTryLockForTest(clearCache: Bool) -> Bool {
-	if JpegLockTry(jpegStdEncGlobalLock) {
-		if clearCache {
-			unsafe {
-				jpegStdEncGlobalCache = .None
-			}
-		}
-		true
-	} else {
-		false
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Releases the production standard-encoder atomic-cache guard acquired for tests.
-pub fun JpegStdEncGlobalUnlockForTest() {
-	JpegLockUnlock(jpegStdEncGlobalLock)
-}
-
-@When(BuildTarget.IS_TEST)
-/// Reports whether the production standard-encoder atomic cache has been populated.
-pub fun JpegStdEncGlobalCacheLoadedForTest() -> Bool {
-	unsafe {
-		match jpegStdEncGlobalCache {
-			.Some(_) => true
-			.None => false
-		}
-	}
-}
-
-@When(BuildTarget.IS_TEST)
-/// Calls the production standard-encoder atomic-cache path and verifies all four Huffman tables match the canonical build.
-pub fun JpegStdEncProductionTablesValidForTest() -> Bool {
-	JpegStdEncTablesValidForTest(JpegStdEncTablesGet())
 }
 
 struct JpegBitWriter {
@@ -1367,7 +968,7 @@ fun JpegEncodeSignedVal(bw: ^JpegBitWriter, v: I64, bits: I64) {
 	}
 }
 
-fun JpegScaleQuantTable(baseNatural: List[I64], zigzag: List[I64], quality: I64) -> List[I64] {
+fun JpegScaleQuantTable(baseNatural: Slice[I64], zigzag: Slice[I64], quality: I64) -> List[I64] {
 	let q = ClampI64(quality, 1, 100)
 	let scale = if q < 50 { 5000 / q } else { 200 - q * 2 }
 	// Returns quantization table in zigzag order.
@@ -1402,7 +1003,7 @@ fun JpegEmitDqt(out: List[U8], tableId: I64, qtZigzag: List[I64]) {
 	}
 }
 
-fun JpegEmitDht(out: List[U8], tcTh: I64, bits: List[I64], vals: List[I64]) {
+fun JpegEmitDht(out: List[U8], tcTh: I64, bits: Slice[I64], vals: Slice[I64]) {
 	out.Push(0xFF as U8)
 	out.Push(JPEG_DHT as U8)
 	PushU16BE(out, 2 + 1 + 16 + vals.Len())
@@ -1419,7 +1020,7 @@ fun JpegEmitDht(out: List[U8], tcTh: I64, bits: List[I64], vals: List[I64]) {
 	}
 }
 
-fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: List[I64], zigzag: List[I64], qtZigzag: List[I64], dcEnc: JpegHuffEnc, acEnc: JpegHuffEnc, dcPred: I64, coeffs: List[I64], qz: List[I64], dctTmp: List[I64]) -> I64 {
+fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: Slice[I64], zigzag: Slice[I64], qtZigzag: List[I64], dcEnc: JpegHuffEnc, acEnc: JpegHuffEnc, dcPred: I64, coeffs: List[I64], qz: List[I64], dctTmp: List[I64]) -> I64 {
 	JpegFdct8x8(samples, cosTbl, coeffs, dctTmp)
 
 	var k: I64 = 0
@@ -1492,8 +1093,8 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 		.Err(e) => return .Err(e)
 	}
 
-	let zigzag = JpegZigzagTable()
-	let cosTbl = JpegDctCosTable()
+	let zigzag = JPEG_ZIGZAG
+	let cosTbl = JPEG_DCT_COS
 	let qtLuma = JpegScaleQuantTable(JPEG_STD_LUMA_QUANT, zigzag, quality)
 	let qtChroma = JpegScaleQuantTable(JPEG_STD_CHROMA_QUANT, zigzag, quality)
 
