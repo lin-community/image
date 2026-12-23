@@ -1218,13 +1218,13 @@ fun TestJpegMalformedDhtRejected(t: ^testing.Test) {
 
 fun AssertByteListsEqual(t: ^testing.Test, a: List[U8], b: List[U8], label: String) {
 	if a.Len() != b.Len() {
-		t.Fail(label + ": length mismatch " + I64ToString(a.Len()) + " != " + I64ToString(b.Len()))
+		t.Fail(label + ": length mismatch " + a.Len().ToString() + " != " + b.Len().ToString())
 		return
 	}
 	var i: I64 = 0
 	for i < a.Len() {
 		if a[i] != b[i] {
-			t.Fail(label + ": byte mismatch at index " + I64ToString(i))
+			t.Fail(label + ": byte mismatch at index " + i.ToString())
 			return
 		}
 		i += 1
