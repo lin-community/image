@@ -450,12 +450,7 @@ pub fun ToGrayscale(img: Image) -> Image {
 @NoGC
 unsafe fun FillColorPtr(dst: *U8, count: I64, color: Color) {
 	unsafe {
-		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
-		var i: I64 = 0
-		for i < count {
-			*((dst + i * 4) as *U32) = packed
-			i += 1
-		}
+		SimdFillColorPtr(dst, count, color)
 	}
 }
 
@@ -481,10 +476,28 @@ unsafe fun FlipHorizontalPtr(dst: *U8, src: *U8, width: I64, height: I64) {
 
 @NoGC
 unsafe fun BlitRowsPtr(dst: *U8, src: *U8, dstStride: I64, srcStride: I64, copyBytes: I64, copyH: I64, dstOff: I64, srcOff: I64) {
+	if copyBytes <= 0 || copyH <= 0 { return }
+	let useAvx2 = copyBytes >= 32 && SimdUseAvx2()
+	let useVec16 = !useAvx2 && copyBytes >= 16 && SimdUseVec16()
+	let n = copyBytes as USize
 	unsafe {
 		var y: I64 = 0
 		for y < copyH {
-			mem.Copy(dst + dstOff + y * dstStride, src + srcOff + y * srcStride, copyBytes)
+			let dPtr = dst + dstOff + y * dstStride
+			let sPtr = src + srcOff + y * srcStride
+			let d = dPtr as USize
+			let s = sPtr as USize
+			if d != s {
+				if d > s && d - s < n || s > d && s - d < n {
+					mem.Move(dPtr, sPtr, copyBytes)
+				} else if useAvx2 {
+					Vec32CopyBytesPtr(dPtr, sPtr, copyBytes)
+				} else if useVec16 {
+					Vec16CopyBytesPtr(dPtr, sPtr, copyBytes)
+				} else {
+					ScalarCopyBytesPtr(dPtr, sPtr, copyBytes)
+				}
+			}
 			y += 1
 		}
 	}
@@ -644,7 +657,7 @@ fun AllocZeroBytes(n: I64) -> List[U8] {
 	let out: List[U8] = List[U8].WithCapacity(n)
 	unsafe out.SetLen(n)
 	fixed (out) {
-		unsafe mem.Set(out.AsPtr(), 0 as U8, n)
+		unsafe SimdZeroBytesPtr(out.AsPtr(), n)
 	}
 	out
 }

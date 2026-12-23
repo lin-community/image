@@ -1,0 +1,1117 @@
+//! Runtime-dispatched SIMD (`core.simd.{U8x16, U8x32}`) byte and RGBA pixel kernels
+//! gated by `core.cpu.Has(...)` with exact portable scalar fallbacks.
+
+import core.bits
+import core.cpu
+import core.mem
+import core.simd
+
+@NoGC
+fun SimdUseAvx2() -> Bool {
+	BuildTarget.ARCH == .X86_64 && cpu.Has(.Avx2)
+}
+
+@NoGC
+fun SimdUseVec16() -> Bool {
+	BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32
+}
+
+@NoGC
+fun SimdMakeRgbaMask16(r: U8, g: U8, b: U8, a: U8) -> simd.U8x16 {
+	simd.U8x16.New(r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a)
+}
+
+@NoGC
+fun SimdMakeRgbaMask32(r: U8, g: U8, b: U8, a: U8) -> simd.U8x32 {
+	let lo = SimdMakeRgbaMask16(r, g, b, a)
+	simd.U8x32.FromHalves(lo, lo)
+}
+
+// --- Zero fill ---
+
+@NoGC
+unsafe fun ScalarZeroBytesPtr(dst: *U8, len: I64) {
+	unsafe {
+		mem.Set(dst, 0u8, len)
+	}
+}
+
+@NoGC
+unsafe fun Vec16ZeroBytesPtr(dst: *U8, len: I64) {
+	unsafe {
+		let z = simd.U8x16.Zero()
+		var i: I64 = 0
+		for i + 64 <= len {
+			z.Store(dst + i)
+			z.Store(dst + i + 16)
+			z.Store(dst + i + 32)
+			z.Store(dst + i + 48)
+			i += 64
+		}
+		for i + 16 <= len {
+			z.Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = 0u8
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32ZeroBytesPtr(dst: *U8, len: I64) {
+	unsafe {
+		let z = simd.U8x32.Zero()
+		var i: I64 = 0
+		for i + 32 <= len {
+			z.Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			z.lo.Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = 0u8
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdZeroBytesPtr(dst: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32ZeroBytesPtr(dst, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16ZeroBytesPtr(dst, len)
+		} else {
+			ScalarZeroBytesPtr(dst, len)
+		}
+	}
+}
+
+// --- Byte copy (overlap-safe) ---
+
+@NoGC
+unsafe fun ScalarCopyBytesPtr(dst: *U8, src: *U8, len: I64) {
+	unsafe {
+		mem.Copy(dst, src, len)
+	}
+}
+
+@NoGC
+unsafe fun Vec16CopyBytesPtr(dst: *U8, src: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 64 <= len {
+			let v0 = simd.U8x16.Load(src + i)
+			let v1 = simd.U8x16.Load(src + i + 16)
+			let v2 = simd.U8x16.Load(src + i + 32)
+			let v3 = simd.U8x16.Load(src + i + 48)
+			v0.Store(dst + i)
+			v1.Store(dst + i + 16)
+			v2.Store(dst + i + 32)
+			v3.Store(dst + i + 48)
+			i += 64
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(src + i).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(src + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32CopyBytesPtr(dst: *U8, src: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(src + i).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(src + i).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(src + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdCopyBytesPtr(dst: *U8, src: *U8, len: I64) {
+	if len <= 0 { return }
+	let d = dst as USize
+	let s = src as USize
+	if d == s { return }
+	let n = len as USize
+	unsafe {
+		if d > s && d - s < n || s > d && s - d < n {
+			mem.Move(dst, src, len)
+			return
+		}
+		if len >= 32 && SimdUseAvx2() {
+			Vec32CopyBytesPtr(dst, src, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16CopyBytesPtr(dst, src, len)
+		} else {
+			ScalarCopyBytesPtr(dst, src, len)
+		}
+	}
+}
+
+// --- RGBA solid fill ---
+
+@NoGC
+unsafe fun ScalarFillColorPtr(dst: *U8, count: I64, color: Color) {
+	unsafe {
+		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		var i: I64 = 0
+		for i < count {
+			*((dst + i * 4) as *U32) = packed
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16FillColorPtr(dst: *U8, count: I64, color: Color) {
+	unsafe {
+		let total = count * 4
+		let pat = SimdMakeRgbaMask16(color.r, color.g, color.b, color.a)
+		var i: I64 = 0
+		for i + 64 <= total {
+			pat.Store(dst + i)
+			pat.Store(dst + i + 16)
+			pat.Store(dst + i + 32)
+			pat.Store(dst + i + 48)
+			i += 64
+		}
+		for i + 16 <= total {
+			pat.Store(dst + i)
+			i += 16
+		}
+		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		for i + 4 <= total {
+			*((dst + i) as *U32) = packed
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32FillColorPtr(dst: *U8, count: I64, color: Color) {
+	unsafe {
+		let total = count * 4
+		let pat = SimdMakeRgbaMask32(color.r, color.g, color.b, color.a)
+		var i: I64 = 0
+		for i + 32 <= total {
+			pat.Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= total {
+			pat.lo.Store(dst + i)
+			i += 16
+		}
+		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		for i + 4 <= total {
+			*((dst + i) as *U32) = packed
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdFillColorPtr(dst: *U8, count: I64, color: Color) {
+	if count <= 0 { return }
+	unsafe {
+		if count >= 8 && SimdUseAvx2() {
+			Vec32FillColorPtr(dst, count, color)
+		} else if count >= 4 && SimdUseVec16() {
+			Vec16FillColorPtr(dst, count, color)
+		} else {
+			ScalarFillColorPtr(dst, count, color)
+		}
+	}
+}
+
+// --- RGBA invert RGB (preserves alpha) ---
+
+@NoGC
+unsafe fun ScalarInvertRgbPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < count {
+			let off = i * 4
+			*(dst + off) = *(src + off) ^ 0xFFu8
+			*(dst + off + 1) = *(src + off + 1) ^ 0xFFu8
+			*(dst + off + 2) = *(src + off + 2) ^ 0xFFu8
+			*(dst + off + 3) = *(src + off + 3)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16InvertRgbPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask16(0xFFu8, 0xFFu8, 0xFFu8, 0x00u8)
+		var i: I64 = 0
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitXor(mask).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i) ^ 0xFFu8
+			*(dst + i + 1) = *(src + i + 1) ^ 0xFFu8
+			*(dst + i + 2) = *(src + i + 2) ^ 0xFFu8
+			*(dst + i + 3) = *(src + i + 3)
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32InvertRgbPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask32(0xFFu8, 0xFFu8, 0xFFu8, 0x00u8)
+		var i: I64 = 0
+		for i + 32 <= total {
+			simd.U8x32.Load(src + i).BitXor(mask).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitXor(mask.lo).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i) ^ 0xFFu8
+			*(dst + i + 1) = *(src + i + 1) ^ 0xFFu8
+			*(dst + i + 2) = *(src + i + 2) ^ 0xFFu8
+			*(dst + i + 3) = *(src + i + 3)
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdInvertRgbPtr(dst: *U8, src: *U8, count: I64) {
+	if count <= 0 { return }
+	unsafe {
+		if count >= 8 && SimdUseAvx2() {
+			Vec32InvertRgbPtr(dst, src, count)
+		} else if count >= 4 && SimdUseVec16() {
+			Vec16InvertRgbPtr(dst, src, count)
+		} else {
+			ScalarInvertRgbPtr(dst, src, count)
+		}
+	}
+}
+
+// --- RGBA force opaque alpha (A = 255, preserves RGB) ---
+
+@NoGC
+unsafe fun ScalarSetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < count {
+			let off = i * 4
+			*(dst + off) = *(src + off)
+			*(dst + off + 1) = *(src + off + 1)
+			*(dst + off + 2) = *(src + off + 2)
+			*(dst + off + 3) = 0xFFu8
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16SetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask16(0x00u8, 0x00u8, 0x00u8, 0xFFu8)
+		var i: I64 = 0
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitOr(mask).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i)
+			*(dst + i + 1) = *(src + i + 1)
+			*(dst + i + 2) = *(src + i + 2)
+			*(dst + i + 3) = 0xFFu8
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32SetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask32(0x00u8, 0x00u8, 0x00u8, 0xFFu8)
+		var i: I64 = 0
+		for i + 32 <= total {
+			simd.U8x32.Load(src + i).BitOr(mask).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitOr(mask.lo).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i)
+			*(dst + i + 1) = *(src + i + 1)
+			*(dst + i + 2) = *(src + i + 2)
+			*(dst + i + 3) = 0xFFu8
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdSetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	if count <= 0 { return }
+	unsafe {
+		if count >= 8 && SimdUseAvx2() {
+			Vec32SetOpaqueAlphaPtr(dst, src, count)
+		} else if count >= 4 && SimdUseVec16() {
+			Vec16SetOpaqueAlphaPtr(dst, src, count)
+		} else {
+			ScalarSetOpaqueAlphaPtr(dst, src, count)
+		}
+	}
+}
+
+// --- RGBA strip alpha (A = 0, preserves RGB) ---
+
+@NoGC
+unsafe fun ScalarClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < count {
+			let off = i * 4
+			*(dst + off) = *(src + off)
+			*(dst + off + 1) = *(src + off + 1)
+			*(dst + off + 2) = *(src + off + 2)
+			*(dst + off + 3) = 0x00u8
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16ClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask16(0xFFu8, 0xFFu8, 0xFFu8, 0x00u8)
+		var i: I64 = 0
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitAnd(mask).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i)
+			*(dst + i + 1) = *(src + i + 1)
+			*(dst + i + 2) = *(src + i + 2)
+			*(dst + i + 3) = 0x00u8
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32ClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	unsafe {
+		let total = count * 4
+		let mask = SimdMakeRgbaMask32(0xFFu8, 0xFFu8, 0xFFu8, 0x00u8)
+		var i: I64 = 0
+		for i + 32 <= total {
+			simd.U8x32.Load(src + i).BitAnd(mask).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= total {
+			simd.U8x16.Load(src + i).BitAnd(mask.lo).Store(dst + i)
+			i += 16
+		}
+		for i + 4 <= total {
+			*(dst + i) = *(src + i)
+			*(dst + i + 1) = *(src + i + 1)
+			*(dst + i + 2) = *(src + i + 2)
+			*(dst + i + 3) = 0x00u8
+			i += 4
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
+	if count <= 0 { return }
+	unsafe {
+		if count >= 8 && SimdUseAvx2() {
+			Vec32ClearAlphaPtr(dst, src, count)
+		} else if count >= 4 && SimdUseVec16() {
+			Vec16ClearAlphaPtr(dst, src, count)
+		} else {
+			ScalarClearAlphaPtr(dst, src, count)
+		}
+	}
+}
+
+// --- Byte-wise XOR with scalar byte mask ---
+
+@NoGC
+unsafe fun ScalarXorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(src + i) ^ maskByte
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16XorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
+	unsafe {
+		let m = simd.U8x16.Splat(maskByte)
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(src + i).BitXor(m).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(src + i) ^ maskByte
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32XorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
+	unsafe {
+		let m = simd.U8x32.Splat(maskByte)
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(src + i).BitXor(m).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(src + i).BitXor(m.lo).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(src + i) ^ maskByte
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdXorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32XorMaskBytesPtr(dst, src, len, maskByte)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16XorMaskBytesPtr(dst, src, len, maskByte)
+		} else {
+			ScalarXorMaskBytesPtr(dst, src, len, maskByte)
+		}
+	}
+}
+
+// --- Binary byte/channel kernels: Add, Sub, Min, Max, And, Or, Xor ---
+
+@NoGC
+unsafe fun ScalarAddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(a + i) + *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16AddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Add(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) + *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32AddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).Add(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Add(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) + *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdAddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32AddBytesMod256Ptr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16AddBytesMod256Ptr(dst, a, b, len)
+		} else {
+			ScalarAddBytesMod256Ptr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarSubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(a + i) - *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16SubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Sub(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) - *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32SubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).Sub(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Sub(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) - *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdSubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32SubBytesMod256Ptr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16SubBytesMod256Ptr(dst, a, b, len)
+		} else {
+			ScalarSubBytesMod256Ptr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarMinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av < bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16MinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Min(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av < bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32MinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).Min(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Min(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av < bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdMinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32MinBytesPtr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16MinBytesPtr(dst, a, b, len)
+		} else {
+			ScalarMinBytesPtr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarMaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av > bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16MaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Max(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av > bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32MaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).Max(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).Max(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			let av = *(a + i)
+			let bv = *(b + i)
+			*(dst + i) = if av > bv { av } else { bv }
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdMaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32MaxBytesPtr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16MaxBytesPtr(dst, a, b, len)
+		} else {
+			ScalarMaxBytesPtr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarAndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(a + i) & *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16AndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitAnd(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) & *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32AndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).BitAnd(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitAnd(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) & *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdAndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32AndBytesPtr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16AndBytesPtr(dst, a, b, len)
+		} else {
+			ScalarAndBytesPtr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarOrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(a + i) | *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16OrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitOr(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) | *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32OrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).BitOr(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitOr(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) | *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdOrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32OrBytesPtr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16OrBytesPtr(dst, a, b, len)
+		} else {
+			ScalarOrBytesPtr(dst, a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun ScalarXorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			*(dst + i) = *(a + i) ^ *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec16XorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitXor(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) ^ *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun Vec32XorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			simd.U8x32.Load(a + i).BitXor(simd.U8x32.Load(b + i)).Store(dst + i)
+			i += 32
+		}
+		for i + 16 <= len {
+			simd.U8x16.Load(a + i).BitXor(simd.U8x16.Load(b + i)).Store(dst + i)
+			i += 16
+		}
+		for i < len {
+			*(dst + i) = *(a + i) ^ *(b + i)
+			i += 1
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdXorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
+	if len <= 0 { return }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32XorBytesPtr(dst, a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16XorBytesPtr(dst, a, b, len)
+		} else {
+			ScalarXorBytesPtr(dst, a, b, len)
+		}
+	}
+}
+
+// --- Exact diff / equality via U8x16 / U8x32 EqMask ---
+
+@NoGC
+unsafe fun ScalarFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+unsafe fun Vec16FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i))
+			if eq != 0xFFFFu32 {
+				let diffMask = ~eq & 0xFFFFu32
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+unsafe fun Vec32FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			let eq = simd.U8x32.Load(a + i).EqMask(simd.U8x32.Load(b + i))
+			if eq != 0xFFFFFFFFu32 {
+				let diffMask = ~eq
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 32
+		}
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i))
+			if eq != 0xFFFFu32 {
+				let diffMask = ~eq & 0xFFFFu32
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+unsafe fun SimdFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	if len <= 0 { return -1 }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32FirstDiffBytePtr(a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16FirstDiffBytePtr(a, b, len)
+		} else {
+			ScalarFirstDiffBytePtr(a, b, len)
+		}
+	}
+}
+
+@NoGC
+unsafe fun SimdBytesEqualPtr(a: *U8, b: *U8, len: I64) -> Bool {
+	unsafe {
+		SimdFirstDiffBytePtr(a, b, len) < 0
+	}
+}
+
+@NoGC
+unsafe fun ScalarCountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+unsafe fun Vec16CountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i)) & 0xFFFFu32
+			diff += 16 - bits.CountOnes32(eq)
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+unsafe fun Vec32CountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i + 32 <= len {
+			let eq = simd.U8x32.Load(a + i).EqMask(simd.U8x32.Load(b + i))
+			diff += 32 - bits.CountOnes32(eq)
+			i += 32
+		}
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i)) & 0xFFFFu32
+			diff += 16 - bits.CountOnes32(eq)
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+unsafe fun SimdCountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	if len <= 0 { return 0 }
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32CountDiffBytesPtr(a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16CountDiffBytesPtr(a, b, len)
+		} else {
+			ScalarCountDiffBytesPtr(a, b, len)
+		}
+	}
+}

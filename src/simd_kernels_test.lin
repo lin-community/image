@@ -1,0 +1,428 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+const SIMD_TEST_GUARD: I64 = 16
+const SIMD_TEST_SENTINEL: U8 = 0xA5u8
+
+fun SimdMakeFilledBuf(n: I64, fill: U8) -> List[U8] {
+	let out: List[U8] = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(fill)
+		i += 1
+	}
+	out
+}
+
+fun SimdMakePatternBuf(n: I64, seed: I64) -> List[U8] {
+	let out: List[U8] = List[U8].WithCapacity(n)
+	var state: I64 = seed * 1103515245 + 12345
+	var i: I64 = 0
+	for i < n {
+		state = state * 1103515245 + 12345 & 0x7FFFFFFF
+		let mix = (state >> 16 ^ i * 29 + seed * 7) & 0xFF
+		out.Push(mix as U8)
+		i += 1
+	}
+	out
+}
+
+fun SimdAssertGuardedEq(t: ^testing.Test, got: List[U8], want: List[U8], startOff: I64, len: I64, label: String) {
+	if got.Len() != want.Len() {
+		t.Fail("${label}: buffer length mismatch got=${got.Len()} want=${want.Len()}")
+		return
+	}
+	var i: I64 = 0
+	for i < got.Len() {
+		if got[i] != want[i] {
+			t.Fail("${label}: byte mismatch at ${i} (off=${startOff}, len=${len}) got=${got[i]} want=${want[i]}")
+			return
+		}
+		if i < startOff || i >= startOff + len {
+			if got[i] != SIMD_TEST_SENTINEL {
+				t.Fail("${label}: guard clobbered at ${i} (off=${startOff}, len=${len}) got=${got[i]}")
+				return
+			}
+		}
+		i += 1
+	}
+}
+
+@Test
+fun TestSimdZeroAndCopyDifferential(t: ^testing.Test) {
+	// Differential cases across lengths 0..64, tail/edge sizes, and unaligned offsets.
+	let lengths: List[I64] = []
+	var l: I64 = 0
+	for l <= 64 {
+		lengths.Push(l)
+		l += 1
+	}
+	lengths.Push(79)
+	lengths.Push(96)
+	lengths.Push(127)
+	lengths.Push(128)
+	lengths.Push(129)
+	lengths.Push(257)
+	lengths.Push(513)
+
+	let offsets: List[I64] = [0, 1, 3, 7, 15]
+	var cases: I64 = 0
+
+	for off in offsets {
+		for n in lengths {
+			let total = off + n + SIMD_TEST_GUARD
+			// ZeroBytes: Vec16, Vec32, Simd vs Scalar
+			let zRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let z16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let z32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let zAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			fixed (zRef, z16, z32, zAuto) {
+				unsafe {
+					ScalarZeroBytesPtr(zRef.AsPtr() + off, n)
+					Vec16ZeroBytesPtr(z16.AsPtr() + off, n)
+					Vec32ZeroBytesPtr(z32.AsPtr() + off, n)
+					SimdZeroBytesPtr(zAuto.AsPtr() + off, n)
+				}
+			}
+			SimdAssertGuardedEq(t, z16, zRef, off, n, "Vec16Zero")
+			SimdAssertGuardedEq(t, z32, zRef, off, n, "Vec32Zero")
+			SimdAssertGuardedEq(t, zAuto, zRef, off, n, "SimdZero")
+
+			// CopyBytes: Vec16, Vec32, Simd vs Scalar (unaligned src/dst)
+			let src = SimdMakePatternBuf(total, 17 + n + off)
+			let cRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let c16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let c32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let cAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			fixed (src, cRef, c16, c32, cAuto) {
+				unsafe {
+					ScalarCopyBytesPtr(cRef.AsPtr() + off, src.AsPtr() + off, n)
+					Vec16CopyBytesPtr(c16.AsPtr() + off, src.AsPtr() + off, n)
+					Vec32CopyBytesPtr(c32.AsPtr() + off, src.AsPtr() + off, n)
+					SimdCopyBytesPtr(cAuto.AsPtr() + off, src.AsPtr() + off, n)
+				}
+			}
+			SimdAssertGuardedEq(t, c16, cRef, off, n, "Vec16Copy")
+			SimdAssertGuardedEq(t, c32, cRef, off, n, "Vec32Copy")
+			SimdAssertGuardedEq(t, cAuto, cRef, off, n, "SimdCopy")
+			cases += 1
+		}
+	}
+	t.Assert(cases >= 300, "expected 300+ zero/copy differential cases")
+
+	// Overlap-safe copy checks (forward, backward, self-alias).
+	let orig = SimdMakePatternBuf(160, 999)
+	let fwd = SimdMakePatternBuf(160, 999)
+	let bwd = SimdMakePatternBuf(160, 999)
+	let same = SimdMakePatternBuf(160, 999)
+	fixed (fwd, bwd, same) {
+		unsafe {
+			SimdCopyBytesPtr(fwd.AsPtr() + 3, fwd.AsPtr() + 19, 64)
+			SimdCopyBytesPtr(bwd.AsPtr() + 19, bwd.AsPtr() + 3, 64)
+			SimdCopyBytesPtr(same.AsPtr() + 8, same.AsPtr() + 8, 64)
+		}
+	}
+	var i: I64 = 0
+	for i < 64 {
+		t.Equal(fwd[3 + i], orig[19 + i], "overlap forward copy")
+		t.Equal(bwd[19 + i], orig[3 + i], "overlap backward copy")
+		t.Equal(same[8 + i], orig[8 + i], "self-alias copy")
+		i += 1
+	}
+}
+
+@Test
+fun TestSimdFillAndAlphaPixelDifferential(t: ^testing.Test) {
+	let colors: List[Color] = [Color.Rgba(0u8, 0u8, 0u8, 0u8), Color.Rgba(255u8, 255u8, 255u8, 255u8), Color.Rgba(1u8, 127u8, 128u8, 254u8), Color.Rgba(17u8, 83u8, 199u8, 42u8), Color.Rgba(240u8, 15u8, 90u8, 128u8), Color.Rgba(12u8, 34u8, 56u8, 78u8)]
+	let offsets: List[I64] = [0, 1, 2, 3, 5]
+	var cases: I64 = 0
+
+	for color in colors {
+		var count: I64 = 0
+		for count <= 36 {
+			let off = offsets[(count + color.r as I64) % offsets.Len()]
+			let total = off + count * 4 + SIMD_TEST_GUARD
+
+			// FillColor
+			let fRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let f16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let f32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let fAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			fixed (fRef, f16, f32, fAuto) {
+				unsafe {
+					ScalarFillColorPtr(fRef.AsPtr() + off, count, color)
+					Vec16FillColorPtr(f16.AsPtr() + off, count, color)
+					Vec32FillColorPtr(f32.AsPtr() + off, count, color)
+					SimdFillColorPtr(fAuto.AsPtr() + off, count, color)
+				}
+			}
+			SimdAssertGuardedEq(t, f16, fRef, off, count * 4, "Vec16FillColor")
+			SimdAssertGuardedEq(t, f32, fRef, off, count * 4, "Vec32FillColor")
+			SimdAssertGuardedEq(t, fAuto, fRef, off, count * 4, "SimdFillColor")
+
+			// InvertRgb / SetOpaqueAlpha / ClearAlpha on randomized RGBA input
+			let src = SimdMakePatternBuf(total, 500 + count * 13 + color.g as I64)
+			let iRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let i16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let i32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let iAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let oRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let o16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let o32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let oAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let aRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let a16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let a32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let aAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			fixed (src, iRef, i16, i32, iAuto, oRef, o16, o32, oAuto, aRef, a16, a32, aAuto) {
+				unsafe {
+					ScalarInvertRgbPtr(iRef.AsPtr() + off, src.AsPtr() + off, count)
+					Vec16InvertRgbPtr(i16.AsPtr() + off, src.AsPtr() + off, count)
+					Vec32InvertRgbPtr(i32.AsPtr() + off, src.AsPtr() + off, count)
+					SimdInvertRgbPtr(iAuto.AsPtr() + off, src.AsPtr() + off, count)
+
+					ScalarSetOpaqueAlphaPtr(oRef.AsPtr() + off, src.AsPtr() + off, count)
+					Vec16SetOpaqueAlphaPtr(o16.AsPtr() + off, src.AsPtr() + off, count)
+					Vec32SetOpaqueAlphaPtr(o32.AsPtr() + off, src.AsPtr() + off, count)
+					SimdSetOpaqueAlphaPtr(oAuto.AsPtr() + off, src.AsPtr() + off, count)
+
+					ScalarClearAlphaPtr(aRef.AsPtr() + off, src.AsPtr() + off, count)
+					Vec16ClearAlphaPtr(a16.AsPtr() + off, src.AsPtr() + off, count)
+					Vec32ClearAlphaPtr(a32.AsPtr() + off, src.AsPtr() + off, count)
+					SimdClearAlphaPtr(aAuto.AsPtr() + off, src.AsPtr() + off, count)
+				}
+			}
+			SimdAssertGuardedEq(t, i16, iRef, off, count * 4, "Vec16InvertRgb")
+			SimdAssertGuardedEq(t, i32, iRef, off, count * 4, "Vec32InvertRgb")
+			SimdAssertGuardedEq(t, iAuto, iRef, off, count * 4, "SimdInvertRgb")
+			SimdAssertGuardedEq(t, o16, oRef, off, count * 4, "Vec16OpaqueAlpha")
+			SimdAssertGuardedEq(t, o32, oRef, off, count * 4, "Vec32OpaqueAlpha")
+			SimdAssertGuardedEq(t, oAuto, oRef, off, count * 4, "SimdOpaqueAlpha")
+			SimdAssertGuardedEq(t, a16, aRef, off, count * 4, "Vec16ClearAlpha")
+			SimdAssertGuardedEq(t, a32, aRef, off, count * 4, "Vec32ClearAlpha")
+			SimdAssertGuardedEq(t, aAuto, aRef, off, count * 4, "SimdClearAlpha")
+			cases += 1
+			count += 1
+		}
+	}
+	t.Assert(cases >= 220, "expected 220+ pixel fill/invert/alpha differential cases")
+}
+
+@Test
+fun TestSimdBinaryByteBlendAndMaskDifferential(t: ^testing.Test) {
+	// 256 differential cases across lengths 0..79 and multiple seeds / alignments.
+	var cases: I64 = 0
+	var seed: I64 = 0
+	for seed < 4 {
+		var n: I64 = 0
+		for n < 64 {
+			let len = n + seed * 17
+			let off = (n + seed) % 7
+			let total = off + len + SIMD_TEST_GUARD
+			let a = SimdMakePatternBuf(total, 100 + seed * 41 + n)
+			let b = SimdMakePatternBuf(total, 700 + seed * 53 + n * 3)
+			let maskByte = (n * 19 + seed * 73 & 0xFF) as U8
+
+			let dRef = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let d16 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let d32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+			let dAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
+
+			fixed (a, b, dRef, d16, d32, dAuto) {
+				unsafe {
+					let pa = a.AsPtr() + off
+					let pb = b.AsPtr() + off
+					let pr = dRef.AsPtr() + off
+					let p16 = d16.AsPtr() + off
+					let p32 = d32.AsPtr() + off
+					let pAuto = dAuto.AsPtr() + off
+
+					ScalarXorMaskBytesPtr(pr, pa, len, maskByte)
+					Vec16XorMaskBytesPtr(p16, pa, len, maskByte)
+					Vec32XorMaskBytesPtr(p32, pa, len, maskByte)
+					SimdXorMaskBytesPtr(pAuto, pa, len, maskByte)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16XorMask")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32XorMask")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdXorMask")
+
+					ScalarAddBytesMod256Ptr(pr, pa, pb, len)
+					Vec16AddBytesMod256Ptr(p16, pa, pb, len)
+					Vec32AddBytesMod256Ptr(p32, pa, pb, len)
+					SimdAddBytesMod256Ptr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Add")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Add")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdAdd")
+
+					ScalarSubBytesMod256Ptr(pr, pa, pb, len)
+					Vec16SubBytesMod256Ptr(p16, pa, pb, len)
+					Vec32SubBytesMod256Ptr(p32, pa, pb, len)
+					SimdSubBytesMod256Ptr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Sub")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Sub")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdSub")
+
+					ScalarMinBytesPtr(pr, pa, pb, len)
+					Vec16MinBytesPtr(p16, pa, pb, len)
+					Vec32MinBytesPtr(p32, pa, pb, len)
+					SimdMinBytesPtr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Min")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Min")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdMin")
+
+					ScalarMaxBytesPtr(pr, pa, pb, len)
+					Vec16MaxBytesPtr(p16, pa, pb, len)
+					Vec32MaxBytesPtr(p32, pa, pb, len)
+					SimdMaxBytesPtr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Max")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Max")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdMax")
+
+					ScalarAndBytesPtr(pr, pa, pb, len)
+					Vec16AndBytesPtr(p16, pa, pb, len)
+					Vec32AndBytesPtr(p32, pa, pb, len)
+					SimdAndBytesPtr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16And")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32And")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdAnd")
+
+					ScalarOrBytesPtr(pr, pa, pb, len)
+					Vec16OrBytesPtr(p16, pa, pb, len)
+					Vec32OrBytesPtr(p32, pa, pb, len)
+					SimdOrBytesPtr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Or")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Or")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdOr")
+
+					ScalarXorBytesPtr(pr, pa, pb, len)
+					Vec16XorBytesPtr(p16, pa, pb, len)
+					Vec32XorBytesPtr(p32, pa, pb, len)
+					SimdXorBytesPtr(pAuto, pa, pb, len)
+					SimdAssertGuardedEq(t, d16, dRef, off, len, "Vec16Xor")
+					SimdAssertGuardedEq(t, d32, dRef, off, len, "Vec32Xor")
+					SimdAssertGuardedEq(t, dAuto, dRef, off, len, "SimdXor")
+				}
+			}
+			cases += 1
+			n += 1
+		}
+		seed += 1
+	}
+	t.Equal(cases, 256)
+}
+
+@Test
+fun TestSimdDiffAndEqualDifferential(t: ^testing.Test) {
+	// Test every single mismatch lane position 0..95 plus exact matches and random multi-byte diffs.
+	let len: I64 = 96
+	let base = SimdMakePatternBuf(len, 4242)
+	var cases: I64 = 0
+
+	// Equal buffer case
+	let same = SimdMakePatternBuf(len, 4242)
+	fixed (base, same) {
+		unsafe {
+			t.Equal(Vec16FirstDiffBytePtr(base.AsPtr(), same.AsPtr(), len), -1)
+			t.Equal(Vec32FirstDiffBytePtr(base.AsPtr(), same.AsPtr(), len), -1)
+			t.Equal(SimdFirstDiffBytePtr(base.AsPtr(), same.AsPtr(), len), -1)
+			t.Assert(SimdBytesEqualPtr(base.AsPtr(), same.AsPtr(), len))
+			t.Equal(Vec16CountDiffBytesPtr(base.AsPtr(), same.AsPtr(), len), 0)
+			t.Equal(Vec32CountDiffBytesPtr(base.AsPtr(), same.AsPtr(), len), 0)
+			t.Equal(SimdCountDiffBytesPtr(base.AsPtr(), same.AsPtr(), len), 0)
+		}
+	}
+
+	// Single-byte mutation at every lane position 0..95 (plus trailing lengths)
+	var pos: I64 = 0
+	for pos < len {
+		let mutated = SimdMakePatternBuf(len, 4242)
+		mutated[pos] = mutated[pos] ^ 0x01u8
+		fixed (base, mutated) {
+			unsafe {
+				let want = ScalarFirstDiffBytePtr(base.AsPtr(), mutated.AsPtr(), len)
+				t.Equal(want, pos)
+				t.Equal(Vec16FirstDiffBytePtr(base.AsPtr(), mutated.AsPtr(), len), want)
+				t.Equal(Vec32FirstDiffBytePtr(base.AsPtr(), mutated.AsPtr(), len), want)
+				t.Equal(SimdFirstDiffBytePtr(base.AsPtr(), mutated.AsPtr(), len), want)
+				t.Assert(!SimdBytesEqualPtr(base.AsPtr(), mutated.AsPtr(), len))
+				t.Equal(Vec16CountDiffBytesPtr(base.AsPtr(), mutated.AsPtr(), len), 1)
+				t.Equal(Vec32CountDiffBytesPtr(base.AsPtr(), mutated.AsPtr(), len), 1)
+				t.Equal(SimdCountDiffBytesPtr(base.AsPtr(), mutated.AsPtr(), len), 1)
+			}
+		}
+		cases += 1
+		pos += 1
+	}
+
+	// Multi-byte random diffs across lengths 0..115
+	var n: I64 = 0
+	for n <= 115 {
+		let a = SimdMakePatternBuf(n, 31415 + n)
+		let b = SimdMakePatternBuf(n, 27182 + n)
+		if n > 0 {
+			let keep = n / 3
+			var j: I64 = 0
+			for j < keep {
+				b[j] = a[j]
+				j += 1
+			}
+		}
+		fixed (a, b) {
+			unsafe {
+				let wantFirst = ScalarFirstDiffBytePtr(a.AsPtr(), b.AsPtr(), n)
+				let wantCount = ScalarCountDiffBytesPtr(a.AsPtr(), b.AsPtr(), n)
+				t.Equal(Vec16FirstDiffBytePtr(a.AsPtr(), b.AsPtr(), n), wantFirst)
+				t.Equal(Vec32FirstDiffBytePtr(a.AsPtr(), b.AsPtr(), n), wantFirst)
+				t.Equal(SimdFirstDiffBytePtr(a.AsPtr(), b.AsPtr(), n), wantFirst)
+				t.Equal(Vec16CountDiffBytesPtr(a.AsPtr(), b.AsPtr(), n), wantCount)
+				t.Equal(Vec32CountDiffBytesPtr(a.AsPtr(), b.AsPtr(), n), wantCount)
+				t.Equal(SimdCountDiffBytesPtr(a.AsPtr(), b.AsPtr(), n), wantCount)
+				t.Equal(SimdBytesEqualPtr(a.AsPtr(), b.AsPtr(), n), wantFirst < 0)
+			}
+		}
+		cases += 1
+		n += 1
+	}
+	t.Assert(cases >= 210, "expected 210+ diff/equal differential cases")
+}
+
+@Test
+fun TestSimdImageEndToEndFilledAndBlit(t: ^testing.Test) {
+	let c = Color.Rgba(23u8, 145u8, 211u8, 199u8)
+	let img = Image.Filled(37, 29, c)
+	t.Equal(img.width, 37)
+	t.Equal(img.height, 29)
+	t.Equal(img.ByteLen(), 37 * 29 * 4)
+	var y: I64 = 0
+	for y < img.height {
+		var x: I64 = 0
+		for x < img.width {
+			match img.GetPixel(x, y) {
+				.Some(px) => t.Assert(px.Equals(c), "Filled pixel mismatch at (${x}, ${y})")
+				.None => t.Fail("GetPixel returned None")
+			}
+			x += 1
+		}
+		y += 1
+	}
+
+	let dst = Image.New(53, 41)
+	dst.Blit(img, 7, 5)
+	y = 0
+	for y < img.height {
+		var x: I64 = 0
+		for x < img.width {
+			match dst.GetPixel(7 + x, 5 + y) {
+				.Some(px) => t.Assert(px.Equals(c), "Blit pixel mismatch at (${7 + x}, ${5 + y})")
+				.None => t.Fail("Blit GetPixel returned None")
+			}
+			x += 1
+		}
+		y += 1
+	}
+	// Border pixel remains transparent black.
+	match dst.GetPixel(0, 0) {
+		.Some(px) => t.Assert(px.Equals(Color.Rgba(0u8, 0u8, 0u8, 0u8)))
+		.None => t.Fail("border pixel missing")
+	}
+}

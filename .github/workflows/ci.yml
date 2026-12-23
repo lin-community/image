@@ -22,19 +22,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lin 0.20.2 (Unix)
+      - name: Install Lin 0.21.0 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.20.2 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
+          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.21.0 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
           echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
 
-      - name: Install Lin 0.20.2 (Windows)
+      - name: Install Lin 0.21.0 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:LIN_NO_MODIFY_PATH = "1"
-          $env:LIN_VERSION = "0.20.2"
+          $env:LIN_VERSION = "0.21.0"
           irm https://linlang-dev.github.io/lin/install.ps1 | iex
           "$HOME\.lin\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -50,6 +50,10 @@ jobs:
       - name: Run tests
         run: lin test --no-cache -v .
 
+      - name: Run tests with race detector (Linux)
+        if: runner.os == 'Linux'
+        run: lin test --no-cache --race -v .
+
   benchmark:
     name: Benchmark (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -58,10 +62,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lin 0.20.2 (Unix)
+      - name: Install Lin 0.21.0 (Unix)
         shell: bash
         run: |
-          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.20.2 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
+          LIN_NO_MODIFY_PATH=1 LIN_VERSION=0.21.0 curl -fsSL https://linlang-dev.github.io/lin/install.sh | sh
           echo "$HOME/.lin/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lin version
