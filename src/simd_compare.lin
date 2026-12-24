@@ -1,0 +1,173 @@
+// Runtime-dispatched SIMD exact byte-diff and equality kernels using `EqMask`
+// with portable scalar fallbacks.
+
+import core.bits
+import core.simd
+
+// --- Exact diff / equality via U8x16 / U8x32 EqMask ---
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun ScalarFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun Vec16FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i))
+			if eq != 0xFFFFu32 {
+				let diffMask = ~eq & 0xFFFFu32
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun Vec32FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var i: I64 = 0
+		for i + 32 <= len {
+			let eq = simd.U8x32.Load(a + i).EqMask(simd.U8x32.Load(b + i))
+			if eq != 0xFFFFFFFFu32 {
+				let diffMask = ~eq
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 32
+		}
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i))
+			if eq != 0xFFFFu32 {
+				let diffMask = ~eq & 0xFFFFu32
+				return i + bits.TrailingZeros32(diffMask)
+			}
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) { return i }
+			i += 1
+		}
+		-1
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun SimdFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
+	if len <= 0 { return -1 }
+	// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32FirstDiffBytePtr(a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16FirstDiffBytePtr(a, b, len)
+		} else {
+			ScalarFirstDiffBytePtr(a, b, len)
+		}
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun SimdBytesEqualPtr(a: *U8, b: *U8, len: I64) -> Bool {
+	unsafe {
+		SimdFirstDiffBytePtr(a, b, len) < 0
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun ScalarCountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun Vec16CountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i)) & 0xFFFFu32
+			diff += 16 - bits.CountOnes32(eq)
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun Vec32CountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	unsafe {
+		var diff: I64 = 0
+		var i: I64 = 0
+		for i + 32 <= len {
+			let eq = simd.U8x32.Load(a + i).EqMask(simd.U8x32.Load(b + i))
+			diff += 32 - bits.CountOnes32(eq)
+			i += 32
+		}
+		for i + 16 <= len {
+			let eq = simd.U8x16.Load(a + i).EqMask(simd.U8x16.Load(b + i)) & 0xFFFFu32
+			diff += 16 - bits.CountOnes32(eq)
+			i += 16
+		}
+		for i < len {
+			if *(a + i) != *(b + i) {
+				diff += 1
+			}
+			i += 1
+		}
+		diff
+	}
+}
+
+@NoGC
+// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+unsafe fun SimdCountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
+	if len <= 0 { return 0 }
+	// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
+	unsafe {
+		if len >= 32 && SimdUseAvx2() {
+			Vec32CountDiffBytesPtr(a, b, len)
+		} else if len >= 16 && SimdUseVec16() {
+			Vec16CountDiffBytesPtr(a, b, len)
+		} else {
+			ScalarCountDiffBytesPtr(a, b, len)
+		}
+	}
+}

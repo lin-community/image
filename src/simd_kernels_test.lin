@@ -78,6 +78,7 @@ fun TestSimdZeroAndCopyDifferential(t: ^testing.Test) {
 			let z32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			let zAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			fixed (zRef, z16, z32, zAuto) {
+				// SAFETY: all buffers are pinned by `fixed` and sized to `off + n + SIMD_TEST_GUARD` (or 160 for overlap checks).
 				unsafe {
 					ScalarZeroBytesPtr(zRef.AsPtr() + off, n)
 					Vec16ZeroBytesPtr(z16.AsPtr() + off, n)
@@ -96,6 +97,7 @@ fun TestSimdZeroAndCopyDifferential(t: ^testing.Test) {
 			let c32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			let cAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			fixed (src, cRef, c16, c32, cAuto) {
+				// SAFETY: all buffers are pinned by `fixed` and sized to `off + n + SIMD_TEST_GUARD` (or 160 for overlap checks).
 				unsafe {
 					ScalarCopyBytesPtr(cRef.AsPtr() + off, src.AsPtr() + off, n)
 					Vec16CopyBytesPtr(c16.AsPtr() + off, src.AsPtr() + off, n)
@@ -117,6 +119,7 @@ fun TestSimdZeroAndCopyDifferential(t: ^testing.Test) {
 	let bwd = SimdMakePatternBuf(160, 999)
 	let same = SimdMakePatternBuf(160, 999)
 	fixed (fwd, bwd, same) {
+		// SAFETY: all buffers are pinned by `fixed` and sized to `off + n + SIMD_TEST_GUARD` (or 160 for overlap checks).
 		unsafe {
 			SimdCopyBytesPtr(fwd.AsPtr() + 3, fwd.AsPtr() + 19, 64)
 			SimdCopyBytesPtr(bwd.AsPtr() + 19, bwd.AsPtr() + 3, 64)
@@ -150,6 +153,7 @@ fun TestSimdFillAndAlphaPixelDifferential(t: ^testing.Test) {
 			let f32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			let fAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			fixed (fRef, f16, f32, fAuto) {
+				// SAFETY: all buffers are pinned by `fixed` and sized to `off + count * 4 + SIMD_TEST_GUARD`.
 				unsafe {
 					ScalarFillColorPtr(fRef.AsPtr() + off, count, color)
 					Vec16FillColorPtr(f16.AsPtr() + off, count, color)
@@ -176,6 +180,7 @@ fun TestSimdFillAndAlphaPixelDifferential(t: ^testing.Test) {
 			let a32 = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			let aAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 			fixed (src, iRef, i16, i32, iAuto, oRef, o16, o32, oAuto, aRef, a16, a32, aAuto) {
+				// SAFETY: all buffers are pinned by `fixed` and sized to `off + count * 4 + SIMD_TEST_GUARD`.
 				unsafe {
 					ScalarInvertRgbPtr(iRef.AsPtr() + off, src.AsPtr() + off, count)
 					Vec16InvertRgbPtr(i16.AsPtr() + off, src.AsPtr() + off, count)
@@ -230,6 +235,7 @@ fun TestSimdBinaryByteBlendAndMaskDifferential(t: ^testing.Test) {
 			let dAuto = SimdMakeFilledBuf(total, SIMD_TEST_SENTINEL)
 
 			fixed (a, b, dRef, d16, d32, dAuto) {
+				// SAFETY: all buffers are pinned by `fixed` and sized to `off + len + SIMD_TEST_GUARD`.
 				unsafe {
 					let pa = a.AsPtr() + off
 					let pb = b.AsPtr() + off
@@ -321,6 +327,7 @@ fun TestSimdDiffAndEqualDifferential(t: ^testing.Test) {
 	// Equal buffer case
 	let same = SimdMakePatternBuf(len, 4242)
 	fixed (base, same) {
+		// SAFETY: all buffers are pinned by `fixed` and hold at least `len` / `n` readable bytes.
 		unsafe {
 			t.Equal(Vec16FirstDiffBytePtr(base.AsPtr(), same.AsPtr(), len), -1)
 			t.Equal(Vec32FirstDiffBytePtr(base.AsPtr(), same.AsPtr(), len), -1)
@@ -338,6 +345,7 @@ fun TestSimdDiffAndEqualDifferential(t: ^testing.Test) {
 		let mutated = SimdMakePatternBuf(len, 4242)
 		mutated[pos] = mutated[pos] ^ 0x01u8
 		fixed (base, mutated) {
+			// SAFETY: all buffers are pinned by `fixed` and hold at least `len` / `n` readable bytes.
 			unsafe {
 				let want = ScalarFirstDiffBytePtr(base.AsPtr(), mutated.AsPtr(), len)
 				t.Equal(want, pos)
@@ -368,6 +376,7 @@ fun TestSimdDiffAndEqualDifferential(t: ^testing.Test) {
 			}
 		}
 		fixed (a, b) {
+			// SAFETY: all buffers are pinned by `fixed` and hold at least `len` / `n` readable bytes.
 			unsafe {
 				let wantFirst = ScalarFirstDiffBytePtr(a.AsPtr(), b.AsPtr(), n)
 				let wantCount = ScalarCountDiffBytesPtr(a.AsPtr(), b.AsPtr(), n)

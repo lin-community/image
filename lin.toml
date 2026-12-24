@@ -1,6 +1,6 @@
 [package]
 name = "image"
-version = "0.2.0"
+version = "0.2.1"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library."

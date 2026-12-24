@@ -1,0 +1,72 @@
+// Builds a 4-frame RGBA8 sprite sheet atlas, transforms sprites, encodes both
+// lossless WebP (VP8L) and baseline JPEG, and verifies round-trip decoding.
+
+import image
+
+fun MakeCheckerTile(size: I64, primary: image.Color, secondary: image.Color) -> image.Image {
+	let tile = image.Image.New(size, size)
+	var y: I64 = 0
+	for y < size {
+		var x: I64 = 0
+		for x < size {
+			let c = if (x / 4 + y / 4) % 2 == 0 { primary } else { secondary }
+			tile.SetPixel(x, y, c)
+			x += 1
+		}
+		y += 1
+	}
+	tile
+}
+
+pub fun Main() -> I64 {
+	let tileSize: I64 = 16
+	let base = MakeCheckerTile(tileSize, image.Color.Rgb(235u8, 80u8, 70u8), image.Color.Rgb(245u8, 220u8, 120u8))
+	let flipped = base.FlipHorizontal()
+	let gray = base.ToGrayscale()
+	let scaled = match base.Crop(4, 4, 8, 8) {
+		.Ok(sub) => match sub.ResizeNearest(tileSize, tileSize) {
+			.Ok(img) => img
+			.Err(e) => {
+				Println("resize error: ${e}")
+				return 1
+			}
+		}
+		.Err(e) => {
+			Println("crop error: ${e}")
+			return 1
+		}
+	}
+
+	// Compose a 4x1 sprite sheet with a subtle dark background.
+	let atlas = image.Image.Filled(tileSize * 4, tileSize, image.Color.Rgb(24u8, 28u8, 36u8))
+	atlas.Blit(base, 0, 0)
+	atlas.Blit(flipped, tileSize, 0)
+	atlas.Blit(gray, tileSize * 2, 0)
+	atlas.Blit(scaled, tileSize * 3, 0)
+
+	let webpBytes = match image.EncodeWebpLossless(atlas) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println("webp encode error: ${e}")
+			return 1
+		}
+	}
+	let jpegBytes = match image.EncodeJpeg(atlas, 85) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println("jpeg encode error: ${e}")
+			return 1
+		}
+	}
+
+	let decoded = match image.Decode(webpBytes) {
+		.Ok(img) => img
+		.Err(e) => {
+			Println("decode error: ${e}")
+			return 1
+		}
+	}
+	let fmtName = image.DetectFormat(webpBytes).Name()
+	Println("atlas=${decoded.width}x${decoded.height} format=${fmtName} webp=${webpBytes.Len()}B jpeg=${jpegBytes.Len()}B")
+	0
+}

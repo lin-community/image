@@ -1,0 +1,431 @@
+// WebP Lossless (VP8L / RFC 9649) encoder bit writer and canonical Huffman table builder.
+
+// --- Pure-Lin WebP Lossless (VP8L) Encoder ---
+
+struct Vp8lBitWriter {
+	out: List[U8]
+	bitBuf: U64
+	bitCount: I64
+}
+
+fun Vp8lBitWriterNew() -> ^Vp8lBitWriter {
+	box Vp8lBitWriter{ out: []; bitBuf: 0 as U64; bitCount: 0 }
+}
+
+fun Vp8lBitWriterInto(out: List[U8]) -> ^Vp8lBitWriter {
+	box Vp8lBitWriter{ out: out; bitBuf: 0 as U64; bitCount: 0 }
+}
+
+fun Vp8lBwWriteBits(bw: ^Vp8lBitWriter, val: I64, nbits: I64) {
+	if nbits <= 0 { return }
+	let mask = (1 as U64 << nbits as U64) - 1 as U64
+	bw.bitBuf = bw.bitBuf | (val as U64 & mask) << bw.bitCount as U64
+	bw.bitCount += nbits
+	for bw.bitCount >= 8 {
+		bw.out.Push((bw.bitBuf & 0xFF as U64) as U8)
+		bw.bitBuf = bw.bitBuf >> 8 as U64
+		bw.bitCount -= 8
+	}
+}
+
+fun Vp8lBwFlush(bw: ^Vp8lBitWriter) {
+	if bw.bitCount > 0 {
+		bw.out.Push((bw.bitBuf & 0xFF as U64) as U8)
+		bw.bitBuf = 0 as U64
+		bw.bitCount = 0
+	}
+}
+
+struct Vp8lPrefixEnc {
+	code: I64
+	extraBits: I64
+	extraVal: I64
+}
+
+@NoGC
+fun Vp8lEncodePrefixVal(val: I64) -> Vp8lPrefixEnc {
+	let v = val - 1
+	if v < 4 { return Vp8lPrefixEnc{ code: v; extraBits: 0; extraVal: 0 } }
+	var msb: I64 = 0
+	var tmp = v
+	for tmp > 1 {
+		tmp = tmp >> 1
+		msb += 1
+	}
+	let extraBits = msb - 1
+	let secondBit = v >> extraBits & 1
+	let code = 2 * msb + secondBit
+	let extraVal = v & (1 << extraBits) - 1
+	Vp8lPrefixEnc{ code: code; extraBits: extraBits; extraVal: extraVal }
+}
+
+// Length-limited canonical Huffman code-length generator (exact Kraft sum, <= maxBits).
+fun Vp8lComputeCodeLengths(freqs: List[I64], maxBits: I64) -> List[I64] {
+	let n = freqs.Len()
+	let lengths = AllocZeroI64(n)
+	let activeSyms: List[I64] = List[I64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		if freqs[i] > 0 {
+			activeSyms.Push(i)
+		}
+		i += 1
+	}
+	let m = activeSyms.Len()
+	if m == 0 { return lengths }
+	if m == 1 {
+		lengths[activeSyms[0]] = 1
+		return lengths
+	}
+
+	// Build Huffman tree using array-based nodes.
+	let totalNodes = 2 * m - 1
+	let weight = AllocZeroI64(totalNodes)
+	let parent = AllocZeroI64(totalNodes)
+	let used: List[Bool] = List[Bool].WithCapacity(totalNodes)
+	var j: I64 = 0
+	for j < totalNodes {
+		parent[j] = -1
+		used.Push(false)
+		j += 1
+	}
+	var k: I64 = 0
+	for k < m {
+		weight[k] = freqs[activeSyms[k]]
+		k += 1
+	}
+
+	var nextNode = m
+	var step: I64 = 0
+	for step < m - 1 {
+		var min1: I64 = -1
+		var min2: I64 = -1
+		var idx: I64 = 0
+		for idx < nextNode {
+			if !used[idx] {
+				if min1 < 0 || weight[idx] < weight[min1] {
+					min2 = min1
+					min1 = idx
+				} else if min2 < 0 || weight[idx] < weight[min2] {
+					min2 = idx
+				}
+			}
+			idx += 1
+		}
+		used[min1] = true
+		used[min2] = true
+		weight[nextNode] = weight[min1] + weight[min2]
+		parent[min1] = nextNode
+		parent[min2] = nextNode
+		nextNode += 1
+		step += 1
+	}
+
+	// Compute leaf depths.
+	let activeLens = AllocZeroI64(m)
+	var overflow = false
+	var li: I64 = 0
+	for li < m {
+		var depth: I64 = 0
+		var cur = li
+		for parent[cur] >= 0 {
+			depth += 1
+			cur = parent[cur]
+		}
+		if depth > maxBits {
+			depth = maxBits
+			overflow = true
+		}
+		activeLens[li] = depth
+		li += 1
+	}
+
+	// If any length was clamped to maxBits, repair Kraft sum to exact 1 << maxBits.
+	if overflow {
+		let target = 1 << maxBits
+		var kraft: I64 = 0
+		var ki: I64 = 0
+		for ki < m {
+			kraft += 1 << maxBits - activeLens[ki]
+			ki += 1
+		}
+		// While kraft > target, lengthen the deepest symbol with len < maxBits (prefer lowest freq).
+		for kraft > target {
+			var bestIdx: I64 = -1
+			var si: I64 = 0
+			for si < m {
+				if activeLens[si] < maxBits {
+					if bestIdx < 0 || activeLens[si] > activeLens[bestIdx] || activeLens[si] == activeLens[bestIdx] && freqs[activeSyms[si]] < freqs[activeSyms[bestIdx]] {
+						bestIdx = si
+					}
+				}
+				si += 1
+			}
+			if bestIdx < 0 { break }
+			let oldLen = activeLens[bestIdx]
+			activeLens[bestIdx] = oldLen + 1
+			kraft -= 1 << maxBits - oldLen - 1
+		}
+		// While kraft < target, shorten the highest-freq symbol whose delta fits.
+		for kraft < target {
+			let diff = target - kraft
+			var bestIdx: I64 = -1
+			var si: I64 = 0
+			for si < m {
+				if activeLens[si] > 1 {
+					let gain = 1 << maxBits - activeLens[si]
+					if gain <= diff {
+						if bestIdx < 0 || gain > 1 << maxBits - activeLens[bestIdx] || gain == 1 << maxBits - activeLens[bestIdx] && freqs[activeSyms[si]] > freqs[activeSyms[bestIdx]] {
+							bestIdx = si
+						}
+					}
+				}
+				si += 1
+			}
+			if bestIdx < 0 { break }
+			let oldLen = activeLens[bestIdx]
+			activeLens[bestIdx] = oldLen - 1
+			kraft += 1 << maxBits - oldLen
+		}
+	}
+
+	var ai: I64 = 0
+	for ai < m {
+		lengths[activeSyms[ai]] = activeLens[ai]
+		ai += 1
+	}
+	lengths
+}
+
+struct Vp8lHuffEncTable {
+	revCodes: List[I64]
+	lens: List[I64]
+}
+
+fun Vp8lBuildHuffEncFromLengths(codeLengths: List[I64], maxBits: I64) -> Vp8lHuffEncTable {
+	let n = codeLengths.Len()
+	let blCount = AllocZeroI64(maxBits + 1)
+	var i: I64 = 0
+	for i < n {
+		let cl = codeLengths[i]
+		if cl > 0 {
+			blCount[cl] += 1
+		}
+		i += 1
+	}
+	let nextCode = AllocZeroI64(maxBits + 1)
+	var code: I64 = 0
+	var b: I64 = 1
+	for b <= maxBits {
+		code = code + blCount[b - 1] << 1
+		nextCode[b] = code
+		b += 1
+	}
+	let revCodes = AllocZeroI64(n)
+	var s: I64 = 0
+	for s < n {
+		let cl = codeLengths[s]
+		if cl > 0 {
+			let c = nextCode[cl]
+			nextCode[cl] = c + 1
+			revCodes[s] = Vp8lReverseBits(c, cl)
+		}
+		s += 1
+	}
+	Vp8lHuffEncTable{ revCodes: revCodes; lens: codeLengths }
+}
+
+fun Vp8lWriteHuffmanTree(bw: ^Vp8lBitWriter, freqs: List[I64]) -> Vp8lHuffEncTable {
+	let n = freqs.Len()
+	let active: List[I64] = List[I64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		if freqs[i] > 0 {
+			active.Push(i)
+		}
+		i += 1
+	}
+
+	// 0 used symbols -> simple 1-symbol code for symbol 0.
+	if active.Len() == 0 {
+		Vp8lBwWriteBits(bw, 1, 1) // simple
+		Vp8lBwWriteBits(bw, 0, 1) // 1 symbol
+		Vp8lBwWriteBits(bw, 0, 1) // 1-bit symbol
+		Vp8lBwWriteBits(bw, 0, 1) // sym0 = 0
+		return Vp8lHuffEncTable{ revCodes: AllocZeroI64(n); lens: AllocZeroI64(n) }
+	}
+
+	// 1 used symbol <= 255 -> simple 1-symbol code (0 bits per token!).
+	if active.Len() == 1 && active[0] <= 255 {
+		let s0 = active[0]
+		Vp8lBwWriteBits(bw, 1, 1) // simple
+		Vp8lBwWriteBits(bw, 0, 1) // 1 symbol
+		if s0 <= 1 {
+			Vp8lBwWriteBits(bw, 0, 1)
+			Vp8lBwWriteBits(bw, s0, 1)
+		} else {
+			Vp8lBwWriteBits(bw, 1, 1)
+			Vp8lBwWriteBits(bw, s0, 8)
+		}
+		return Vp8lHuffEncTable{ revCodes: AllocZeroI64(n); lens: AllocZeroI64(n) }
+	}
+
+	// 2 used symbols both <= 255 -> simple 2-symbol code (1 bit per token).
+	if active.Len() == 2 && active[0] <= 255 && active[1] <= 255 {
+		let s0 = active[0]
+		let s1 = active[1]
+		Vp8lBwWriteBits(bw, 1, 1) // simple
+		Vp8lBwWriteBits(bw, 1, 1) // 2 symbols
+		if s0 <= 1 {
+			Vp8lBwWriteBits(bw, 0, 1)
+			Vp8lBwWriteBits(bw, s0, 1)
+		} else {
+			Vp8lBwWriteBits(bw, 1, 1)
+			Vp8lBwWriteBits(bw, s0, 8)
+		}
+		Vp8lBwWriteBits(bw, s1, 8)
+		let revCodes = AllocZeroI64(n)
+		let lens = AllocZeroI64(n)
+		revCodes[s0] = 0
+		lens[s0] = 1
+		revCodes[s1] = 1
+		lens[s1] = 1
+		return Vp8lHuffEncTable{ revCodes: revCodes; lens: lens }
+	}
+
+	// Normal code-length-coded canonical Huffman tree.
+	// If active.Len() == 1 (sym > 255), add symbol 0 so Kraft sum is exact 1.0.
+	let adjFreqs = AllocZeroI64(n)
+	var fi: I64 = 0
+	for fi < n {
+		adjFreqs[fi] = freqs[fi]
+		fi += 1
+	}
+	if active.Len() == 1 {
+		adjFreqs[0] = 1
+	}
+
+	let codeLengths = Vp8lComputeCodeLengths(adjFreqs, VP8L_MAX_HUFF_BITS)
+
+	// RLE-encode codeLengths[0..n-1] using code-length symbols 0..18.
+	let rleSyms: List[I64] = List[I64].WithCapacity(n)
+	let rleExtraBits: List[I64] = List[I64].WithCapacity(n)
+	let rleExtraVals: List[I64] = List[I64].WithCapacity(n)
+	let clFreqs = AllocZeroI64(19)
+	var prevNz: I64 = 8
+	var idx: I64 = 0
+	for idx < n {
+		let cl = codeLengths[idx]
+		if cl == 0 {
+			var run: I64 = 0
+			for idx + run < n && codeLengths[idx + run] == 0 {
+				run += 1
+			}
+			for run > 0 {
+				if run >= 11 {
+					let take = MinI64(run, 138)
+					rleSyms.Push(18)
+					rleExtraBits.Push(7)
+					rleExtraVals.Push(take - 11)
+					clFreqs[18] += 1
+					run -= take
+					idx += take
+				} else if run >= 3 {
+					rleSyms.Push(17)
+					rleExtraBits.Push(3)
+					rleExtraVals.Push(run - 3)
+					clFreqs[17] += 1
+					idx += run
+					run = 0
+				} else {
+					rleSyms.Push(0)
+					rleExtraBits.Push(0)
+					rleExtraVals.Push(0)
+					clFreqs[0] += 1
+					run -= 1
+					idx += 1
+				}
+			}
+		} else {
+			rleSyms.Push(cl)
+			rleExtraBits.Push(0)
+			rleExtraVals.Push(0)
+			clFreqs[cl] += 1
+			prevNz = cl
+			idx += 1
+			// Repeat runs of prevNz if >= 3.
+			var run: I64 = 0
+			for idx + run < n && codeLengths[idx + run] == prevNz {
+				run += 1
+			}
+			for run >= 3 {
+				let take = MinI64(run, 6)
+				rleSyms.Push(16)
+				rleExtraBits.Push(2)
+				rleExtraVals.Push(take - 3)
+				clFreqs[16] += 1
+				run -= take
+				idx += take
+			}
+		}
+	}
+
+	// Ensure code-length tree has >= 2 symbols for strict Kraft completeness.
+	var clActiveCount: I64 = 0
+	var singleClSym: I64 = -1
+	var c0: I64 = 0
+	for c0 < 19 {
+		if clFreqs[c0] > 0 {
+			clActiveCount += 1
+			singleClSym = c0
+		}
+		c0 += 1
+	}
+	if clActiveCount == 1 {
+		let dummy = if singleClSym == 0 { 1 } else { 0 }
+		clFreqs[dummy] = 1
+	}
+
+	let clLens = Vp8lComputeCodeLengths(clFreqs, 7)
+	let clEnc = Vp8lBuildHuffEncFromLengths(clLens, 7)
+
+	let order = VP8L_CODE_LENGTH_ORDER
+	var numClCodes: I64 = 19
+	for numClCodes > 4 && clLens[order[numClCodes - 1]] == 0 {
+		numClCodes -= 1
+	}
+
+	Vp8lBwWriteBits(bw, 0, 1) // normal Huffman code
+	Vp8lBwWriteBits(bw, numClCodes - 4, 4)
+	var oi: I64 = 0
+	for oi < numClCodes {
+		Vp8lBwWriteBits(bw, clLens[order[oi]], 3)
+		oi += 1
+	}
+	Vp8lBwWriteBits(bw, 0, 1) // useMaxSymbol = 0
+
+	var ri: I64 = 0
+	for ri < rleSyms.Len() {
+		let rs = rleSyms[ri]
+		Vp8lBwWriteBits(bw, clEnc.revCodes[rs], clEnc.lens[rs])
+		if rleExtraBits[ri] > 0 {
+			Vp8lBwWriteBits(bw, rleExtraVals[ri], rleExtraBits[ri])
+		}
+		ri += 1
+	}
+
+	Vp8lBuildHuffEncFromLengths(codeLengths, VP8L_MAX_HUFF_BITS)
+}
+
+@NoGC
+fun Vp8lDistanceToPlaneCode(width: I64, dist: I64) -> I64 {
+	// Fast-path common 2D neighbors: directly above (0, 1) -> 1, left (1, 0) -> 2,
+	// upper-left (1, 1) -> 3, upper-right (-1, 1) -> 4.
+	if dist == width && width > 1 { return 1 }
+	if dist == 1 { return 2 }
+	if dist == width + 1 && width > 1 { return 3 }
+	if dist == width - 1 && width > 2 { return 4 }
+	dist + 120
+}
+
+// Cap token-buffer preallocation at 1M entries so huge images still grow lazily

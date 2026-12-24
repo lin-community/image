@@ -1,0 +1,419 @@
+// WebP Lossless (VP8L / RFC 9649) image stream and RIFF container decoder.
+
+fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLevel: Bool, mapX: Slice[I64], mapY: Slice[I64]) -> Result[List[U32], String] {
+	// 1. Color cache.
+	let useColorCache = match Vp8lBrReadBits(br, 1) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	var colorCacheBits: I64 = 0
+	var colorCacheSize: I64 = 0
+	var colorCache: List[U32] = []
+	if useColorCache == 1 {
+		colorCacheBits = match Vp8lBrReadBits(br, 4) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if colorCacheBits < 1 || colorCacheBits > 11 {
+			return .Err("webp: invalid color cache bits ${colorCacheBits}")
+		}
+		colorCacheSize = 1 << colorCacheBits
+		colorCache = AllocZeroU32(colorCacheSize)
+	}
+
+	// 2. Meta-prefix codes (top-level only).
+	var numGroups: I64 = 1
+	var huffmanBits: I64 = 0
+	var metaW: I64 = 0
+	var metaImage: List[U32] = []
+	var hasMeta = false
+	if isTopLevel {
+		let useMeta = match Vp8lBrReadBits(br, 1) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if useMeta == 1 {
+			huffmanBits = match Vp8lBrReadBits(br, 3) {
+				.Ok(v) => v + 2
+				.Err(e) => return .Err(e)
+			}
+			metaW = Vp8lSubSampleSize(width, huffmanBits)
+			let metaH = Vp8lSubSampleSize(height, huffmanBits)
+			metaImage = match Vp8lDecodeImageStream(br, metaW, metaH, false, mapX, mapY) {
+				.Ok(img) => img
+				.Err(e) => return .Err(e)
+			}
+			var maxGroup: I64 = 0
+			var mi: I64 = 0
+			for mi < metaImage.Len() {
+				let gid = (metaImage[mi] >> 8 as U32 & 0xFFFF as U32) as I64
+				if gid > maxGroup {
+					maxGroup = gid
+				}
+				mi += 1
+			}
+			numGroups = maxGroup + 1
+			if numGroups <= 0 || numGroups > VP8L_MAX_HUFFMAN_GROUPS {
+				return .Err("webp: meta-Huffman group count exceeds limit")
+			}
+			hasMeta = true
+		}
+	}
+
+	// 3. Prefix code groups (5 Huffman trees per group). Parallel lists avoid copying
+	// the whole five-tree group on every decoded token in the hot loop.
+	let greenTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let redTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let blueTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let alphaTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let distTrees: List[Vp8lHuffTree] = List[Vp8lHuffTree].WithCapacity(numGroups)
+	let greenAlphaSize = 256 + VP8L_NUM_LENGTH_CODES + colorCacheSize
+	var gi: I64 = 0
+	for gi < numGroups {
+		let tGreen = match Vp8lReadHuffmanCode(br, greenAlphaSize) {
+			.Ok(t) => t
+			.Err(e) => return .Err(e)
+		}
+		let tRed = match Vp8lReadHuffmanCode(br, 256) {
+			.Ok(t) => t
+			.Err(e) => return .Err(e)
+		}
+		let tBlue = match Vp8lReadHuffmanCode(br, 256) {
+			.Ok(t) => t
+			.Err(e) => return .Err(e)
+		}
+		let tAlpha = match Vp8lReadHuffmanCode(br, 256) {
+			.Ok(t) => t
+			.Err(e) => return .Err(e)
+		}
+		let tDist = match Vp8lReadHuffmanCode(br, VP8L_NUM_DISTANCE_CODES) {
+			.Ok(t) => t
+			.Err(e) => return .Err(e)
+		}
+		greenTrees.Push(tGreen)
+		redTrees.Push(tRed)
+		blueTrees.Push(tBlue)
+		alphaTrees.Push(tAlpha)
+		distTrees.Push(tDist)
+		gi += 1
+	}
+
+	// 4. Decode pixels (literals, LZ77 backward references, color cache hits).
+	let totalPixels = width * height
+	let pixels = AllocZeroU32(totalPixels)
+	let cacheShift = (32 - colorCacheBits) as U32
+	var pos: I64 = 0
+	var curX: I64 = 0
+	var curY: I64 = 0
+	for pos < totalPixels {
+		var grpIdx: I64 = 0
+		if hasMeta {
+			grpIdx = (metaImage[(curY >> huffmanBits) * metaW + (curX >> huffmanBits)] >> 8 as U32 & 0xFFFF as U32) as I64
+		}
+		let greenTree = greenTrees[grpIdx]
+		let sym = match Vp8lDecodeSymbol(br, greenTree) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+
+		if sym < 256 {
+			let red = match Vp8lDecodeSymbol(br, redTrees[grpIdx]) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let blue = match Vp8lDecodeSymbol(br, blueTrees[grpIdx]) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let alpha = match Vp8lDecodeSymbol(br, alphaTrees[grpIdx]) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let argb = Vp8lPackArgb(alpha, red, sym, blue)
+			pixels[pos] = argb
+			if colorCacheBits > 0 {
+				let hash = (argb * VP8L_COLOR_CACHE_HASH_MULT >> cacheShift) as I64
+				colorCache[hash] = argb
+			}
+			pos += 1
+			curX += 1
+			if curX >= width {
+				curX = 0
+				curY += 1
+			}
+		} else if sym < 256 + VP8L_NUM_LENGTH_CODES {
+			let lenCode = sym - 256
+			let length = match Vp8lDecodePrefixCode(br, lenCode) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let distSym = match Vp8lDecodeSymbol(br, distTrees[grpIdx]) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let distCode = match Vp8lDecodePrefixCode(br, distSym) {
+				.Ok(v) => v
+				.Err(e) => return .Err(e)
+			}
+			let dist = Vp8lPlaneCodeToDistance(width, distCode, mapX, mapY)
+			if dist > pos || pos + length > totalPixels {
+				return .Err("webp: invalid LZ77 backward reference (pos=${pos}, dist=${dist}, len=${length})")
+			}
+			var k: I64 = 0
+			for k < length {
+				let argb = pixels[pos - dist]
+				pixels[pos] = argb
+				if colorCacheBits > 0 {
+					let hash = (argb * VP8L_COLOR_CACHE_HASH_MULT >> cacheShift) as I64
+					colorCache[hash] = argb
+				}
+				pos += 1
+				k += 1
+			}
+			curX += length
+			if curX >= width {
+				curY += curX / width
+				curX = curX % width
+			}
+		} else {
+			let cacheIdx = sym - 256 - VP8L_NUM_LENGTH_CODES
+			if cacheIdx < 0 || cacheIdx >= colorCacheSize {
+				return .Err("webp: invalid color cache index ${cacheIdx}")
+			}
+			let argb = colorCache[cacheIdx]
+			pixels[pos] = argb
+			pos += 1
+			curX += 1
+			if curX >= width {
+				curX = 0
+				curY += 1
+			}
+		}
+	}
+
+	.Ok(pixels)
+}
+
+fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, String] {
+	if end - start < 5 {
+		return .Err("webp: VP8L bitstream too short (${end - start} bytes)")
+	}
+	let br = Vp8lBitReaderNew(data, start, end)
+	let sig = match Vp8lBrReadBits(br, 8) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	if sig != VP8L_SIGNATURE {
+		return .Err("webp: invalid VP8L signature 0x${sig} (expected 0x2F)")
+	}
+	let width = match Vp8lBrReadBits(br, 14) {
+		.Ok(v) => v + 1
+		.Err(e) => return .Err(e)
+	}
+	let height = match Vp8lBrReadBits(br, 14) {
+		.Ok(v) => v + 1
+		.Err(e) => return .Err(e)
+	}
+	let _alphaUsed = match Vp8lBrReadBits(br, 1) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	let version = match Vp8lBrReadBits(br, 3) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	if version != 0 {
+		return .Err("webp: unsupported VP8L version ${version} (expected 0)")
+	}
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION || width * height > MAX_IMAGE_PIXELS {
+		return .Err("webp: image dimensions ${width}x${height} exceed decoder limit")
+	}
+
+	let mapX = VP8L_DIST_MAP_X
+	let mapY = VP8L_DIST_MAP_Y
+	let transforms: List[Vp8lTransform] = List[Vp8lTransform].WithCapacity(4)
+	let seenTransform: List[Bool] = [false, false, false, false]
+	var curWidth = width
+
+	for true {
+		let hasTransform = match Vp8lBrReadBits(br, 1) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if hasTransform == 0 { break }
+		let kind = match Vp8lBrReadBits(br, 2) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if seenTransform[kind] {
+			return .Err("webp: duplicate VP8L transform type ${kind}")
+		}
+		seenTransform[kind] = true
+
+		if kind == VP8L_TRANSFORM_PREDICTOR || kind == VP8L_TRANSFORM_COLOR {
+			let sizeBits = match Vp8lBrReadBits(br, 3) {
+				.Ok(v) => v + 2
+				.Err(e) => return .Err(e)
+			}
+			let subW = Vp8lSubSampleSize(curWidth, sizeBits)
+			let subH = Vp8lSubSampleSize(height, sizeBits)
+			let subData = match Vp8lDecodeImageStream(br, subW, subH, false, mapX, mapY) {
+				.Ok(d) => d
+				.Err(e) => return .Err(e)
+			}
+			transforms.Push(Vp8lTransform{
+				kind: kind
+				sizeBits: sizeBits
+				width: curWidth
+				height: height
+				origWidth: curWidth
+				colorTableSize: 0
+				data: subData
+			})
+		} else if kind == VP8L_TRANSFORM_SUBTRACT_GREEN {
+			transforms.Push(Vp8lTransform{
+				kind: kind
+				sizeBits: 0
+				width: curWidth
+				height: height
+				origWidth: curWidth
+				colorTableSize: 0
+				data: []
+			})
+		} else if kind == VP8L_TRANSFORM_COLOR_INDEXING {
+			let colorTableSize = match Vp8lBrReadBits(br, 8) {
+				.Ok(v) => v + 1
+				.Err(e) => return .Err(e)
+			}
+			let palette = match Vp8lDecodeImageStream(br, colorTableSize, 1, false, mapX, mapY) {
+				.Ok(d) => d
+				.Err(e) => return .Err(e)
+			}
+			var pi: I64 = 1
+			for pi < colorTableSize {
+				palette[pi] = Vp8lAddPixels(palette[pi], palette[pi - 1])
+				pi += 1
+			}
+			var widthBits: I64 = 0
+			if colorTableSize <= 2 {
+				widthBits = 3
+			} else if colorTableSize <= 4 {
+				widthBits = 2
+			} else if colorTableSize <= 16 {
+				widthBits = 1
+			}
+			let origW = curWidth
+			curWidth = Vp8lSubSampleSize(curWidth, widthBits)
+			transforms.Push(Vp8lTransform{
+				kind: kind
+				sizeBits: widthBits
+				width: curWidth
+				height: height
+				origWidth: origW
+				colorTableSize: colorTableSize
+				data: palette
+			})
+		} else {
+			return .Err("webp: unknown VP8L transform type ${kind}")
+		}
+	}
+
+	var argb = match Vp8lDecodeImageStream(br, curWidth, height, true, mapX, mapY) {
+		.Ok(p) => p
+		.Err(e) => return .Err(e)
+	}
+
+	// Apply transforms in reverse order.
+	var ti = transforms.Len() - 1
+	for ti >= 0 {
+		let tr = transforms[ti]
+		if tr.kind == VP8L_TRANSFORM_PREDICTOR {
+			argb = match Vp8lApplyInversePredictor(argb, tr.width, tr.height, tr.sizeBits, tr.data) {
+				.Ok(p) => p
+				.Err(e) => return .Err(e)
+			}
+		} else if tr.kind == VP8L_TRANSFORM_COLOR {
+			argb = Vp8lApplyInverseColor(argb, tr.width, tr.height, tr.sizeBits, tr.data)
+		} else if tr.kind == VP8L_TRANSFORM_SUBTRACT_GREEN {
+			argb = Vp8lApplyInverseSubtractGreen(argb)
+		} else if tr.kind == VP8L_TRANSFORM_COLOR_INDEXING {
+			argb = Vp8lApplyInverseColorIndexing(argb, tr.width, tr.origWidth, tr.height, tr.sizeBits, tr.data)
+		}
+		ti -= 1
+	}
+
+	// Convert internal ARGB (0xAARRGGBB) to RGBA8 output bytes.
+	let outLen = width * height * 4
+	let out: List[U8] = List[U8].WithCapacity(outLen)
+	// SAFETY: capacity is `outLen` (> 0); immediately overwritten by the following transform/conversion kernel.
+	unsafe out.SetLen(outLen)
+	fixed (out, argb) {
+		// SAFETY: loop accesses `argb[0..count-1]` and writes `out[0..count*4-1]` within bounds.
+		unsafe Vp8lArgbToRgbaPtr(out.AsPtr(), argb.AsPtr(), width * height)
+	}
+
+	.Ok(Image{ width: width; height: height; pixels: out })
+}
+
+fun MatchFourCC(data: List[U8], off: I64, c0: U8, c1: U8, c2: U8, c3: U8) -> Bool {
+	data[off] == c0 && data[off + 1] == c1 && data[off + 2] == c2 && data[off + 3] == c3
+}
+
+/// Decodes a RIFF WebP Lossless (`VP8L`, including `VP8X` extended container) byte stream into an RGBA8 `Image`.
+pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
+	let n = data.Len()
+	if n < 12 { return .Err("webp: input too short (${n} bytes)") }
+	if !MatchFourCC(data, 0, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8) {
+		return .Err("webp: missing RIFF header")
+	}
+	if !MatchFourCC(data, 8, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8) {
+		return .Err("webp: missing WEBP FourCC")
+	}
+	let riffSize = ReadU32LE(data, 4)
+	if riffSize < 4 || 8 + riffSize > n {
+		return .Err("webp: invalid or truncated RIFF size ${riffSize} (file length ${n})")
+	}
+	let riffEnd = 8 + riffSize
+
+	var pos: I64 = 12
+	for pos + 8 <= riffEnd {
+		let chunkSize = ReadU32LE(data, pos + 4)
+		let payloadStart = pos + 8
+		let payloadEnd = payloadStart + chunkSize
+		if chunkSize < 0 || payloadEnd > riffEnd {
+			return .Err("webp: truncated chunk at offset ${pos} (size ${chunkSize})")
+		}
+
+		// "VP8L"
+		if MatchFourCC(data, pos, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x4C as U8) {
+			return DecodeVp8lBitstream(data, payloadStart, payloadEnd)
+		}
+		// "VP8X" extended header
+		if MatchFourCC(data, pos, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x58 as U8) {
+			if chunkSize < 10 {
+				return .Err("webp: truncated VP8X chunk (${chunkSize} bytes)")
+			}
+			let flags = data[payloadStart] as I64
+			if flags & 0x02 != 0 { return .Err("webp: animated WebP is not supported") }
+			if flags & 0xC1 != 0 {
+				return .Err("webp: reserved VP8X feature flags set (0x${flags})")
+			}
+		}
+		// "ANIM" / "ANMF" animation chunks are explicitly unsupported.
+		if MatchFourCC(data, pos, 0x41 as U8, 0x4E as U8, 0x49 as U8, 0x4D as U8) {
+			return .Err("webp: animated WebP (ANIM chunk) is not supported")
+		}
+		if MatchFourCC(data, pos, 0x41 as U8, 0x4E as U8, 0x4D as U8, 0x46 as U8) {
+			return .Err("webp: animated WebP (ANMF frame) is not supported")
+		}
+		// "VP8 " lossy
+		if MatchFourCC(data, pos, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x20 as U8) {
+			return .Err("webp: lossy VP8 bitstream is not supported (only lossless VP8L)")
+		}
+
+		let pad = chunkSize & 1
+		pos = payloadEnd + pad
+	}
+
+	.Err("webp: no VP8L lossless chunk found in RIFF WEBP container")
+}

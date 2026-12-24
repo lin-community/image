@@ -1,0 +1,248 @@
+// WebP Lossless (VP8L / RFC 9649) LZ77 encoder and RIFF writer.
+
+const VP8L_MAX_PREALLOC_TOKENS: I64 = 1048576
+
+fun Vp8lTokenCapacity(totalPixels: I64) -> I64 {
+	if totalPixels <= 0 { return 0 }
+	if totalPixels > VP8L_MAX_PREALLOC_TOKENS {
+		VP8L_MAX_PREALLOC_TOKENS
+	} else {
+		totalPixels
+	}
+}
+
+/// Conservative output preallocation (`~5 bytes/pixel + RIFF/VP8L header`) capped
+/// at 16 MiB. Returns `0` when dimensions cannot be safely multiplied.
+fun Vp8lOutputCapacity(width: I64, height: I64) -> I64 {
+	if width <= 0 || height <= 0 { return 0 }
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION { return 0 }
+	if width > MAX_IMAGE_PIXELS / height { return 0 }
+	let cap = width * height * 5 + 128
+	let maxCap: I64 = 16 * 1024 * 1024
+	if cap > maxCap {
+		maxCap
+	} else {
+		cap
+	}
+}
+
+/// Encodes an RGBA8 `Image` into a lossless RIFF WebP (`VP8L` / RFC 9649) byte stream.
+///
+/// Applies the SubtractGreen transform followed by LZ77 backward-reference matching and
+/// canonical LSB-first Huffman coding, producing pixel-identical output across standard
+/// `libwebp` / browser / ImageIO decoders.
+pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
+	match ValidateEncodeImage(img) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
+	}
+
+	let width = img.width
+	let height = img.height
+	let totalPixels = width * height
+
+	// Convert RGBA8 -> ARGB and apply SubtractGreen transform forward.
+	let argb: List[U32] = List[U32].WithCapacity(totalPixels)
+	// SAFETY: capacity is `totalPixels`; immediately overwritten by `Vp8lRgbaToArgbSubtractGreenPtr`.
+	unsafe argb.SetLen(totalPixels)
+	var alphaUsed = false
+	fixed (argb, img.pixels) {
+		// SAFETY: loop reads `pixels[0..total*4-1]` and writes `argb[0..total-1]` within bounds.
+		alphaUsed = unsafe Vp8lRgbaToArgbSubtractGreenPtr(argb.AsPtr(), img.pixels.AsPtr(), totalPixels)
+	}
+
+	// LZ77 match finding using a 2-pixel hash table + immediate 1-pixel RLE / top-row check.
+	let hashSize: I64 = 4096
+	let hashMask = hashSize - 1
+	let hashHead = AllocZeroI64(hashSize)
+	var hi: I64 = 0
+	for hi < hashSize {
+		hashHead[hi] = -1
+		hi += 1
+	}
+
+	// Parallel token arrays: tokKind == 0 -> literal (argb[tokVal]); tokKind == 1 -> match (len=tokVal, dist=tokDist).
+	let tokenCap = Vp8lTokenCapacity(totalPixels)
+	let tokKind: List[I64] = List[I64].WithCapacity(tokenCap)
+	let tokVal: List[I64] = List[I64].WithCapacity(tokenCap)
+	let tokDist: List[I64] = List[I64].WithCapacity(tokenCap)
+
+	let greenFreq = AllocZeroI64(256 + VP8L_NUM_LENGTH_CODES)
+	let redFreq = AllocZeroI64(256)
+	let blueFreq = AllocZeroI64(256)
+	let alphaFreq = AllocZeroI64(256)
+	let distFreq = AllocZeroI64(VP8L_NUM_DISTANCE_CODES)
+
+	var pos: I64 = 0
+	for pos < totalPixels {
+		var bestLen: I64 = 0
+		var bestDist: I64 = 0
+		let maxMatch = MinI64(4096, totalPixels - pos)
+
+		if maxMatch >= 3 {
+			// Candidate 1: immediate left pixel (RLE, dist = 1).
+			if pos >= 1 && argb[pos] == argb[pos - 1] {
+				var l: I64 = 0
+				for l < maxMatch && argb[pos + l] == argb[pos - 1 + l] {
+					l += 1
+				}
+				if l > bestLen {
+					bestLen = l
+					bestDist = 1
+				}
+			}
+			// Candidate 2: directly above pixel (dist = width).
+			if bestLen < 32 && pos >= width && argb[pos] == argb[pos - width] {
+				var l: I64 = 0
+				for l < maxMatch && argb[pos + l] == argb[pos - width + l] {
+					l += 1
+				}
+				if l > bestLen {
+					bestLen = l
+					bestDist = width
+				}
+			}
+			// Candidate 3: 2-pixel hash table lookup.
+			if pos + 1 < totalPixels {
+				let h = ((argb[pos] ^ argb[pos + 1] * 2654435761 as U32) >> 20 as U32) as I64 & hashMask
+				let prev = hashHead[h]
+				if prev >= 0 && pos - prev <= 65536 {
+					var l: I64 = 0
+					for l < maxMatch && argb[pos + l] == argb[prev + l] {
+						l += 1
+					}
+					if l > bestLen {
+						bestLen = l
+						bestDist = pos - prev
+					}
+				}
+				hashHead[h] = pos
+			}
+		}
+
+		if bestLen >= 3 {
+			tokKind.Push(1)
+			tokVal.Push(bestLen)
+			tokDist.Push(bestDist)
+			let lenEnc = Vp8lEncodePrefixVal(bestLen)
+			let planeDist = Vp8lDistanceToPlaneCode(width, bestDist)
+			let distEnc = Vp8lEncodePrefixVal(planeDist)
+			greenFreq[256 + lenEnc.code] += 1
+			distFreq[distEnc.code] += 1
+
+			// Update hash table for skipped positions (capped for speed).
+			let skipLimit = MinI64(bestLen, 16)
+			var sk: I64 = 1
+			for sk < skipLimit && pos + sk + 1 < totalPixels {
+				let h2 = ((argb[pos + sk] ^ argb[pos + sk + 1] * 2654435761 as U32) >> 20 as U32) as I64 & hashMask
+				hashHead[h2] = pos + sk
+				sk += 1
+			}
+			pos += bestLen
+		} else {
+			let p = argb[pos]
+			let a = (p >> 24 as U32 & 0xFF as U32) as I64
+			let r = (p >> 16 as U32 & 0xFF as U32) as I64
+			let g = (p >> 8 as U32 & 0xFF as U32) as I64
+			let b = (p & 0xFF as U32) as I64
+			tokKind.Push(0)
+			tokVal.Push(pos)
+			tokDist.Push(0)
+			greenFreq[g] += 1
+			redFreq[r] += 1
+			blueFreq[b] += 1
+			alphaFreq[a] += 1
+			pos += 1
+		}
+	}
+
+	// Emit RIFF + VP8L into a single output buffer, then patch sizes in place to avoid
+	// a second full payload copy.
+	let out: List[U8] = List[U8].WithCapacity(Vp8lOutputCapacity(width, height))
+	// "RIFF"
+	out.Push(0x52 as U8)
+	out.Push(0x49 as U8)
+	out.Push(0x46 as U8)
+	out.Push(0x46 as U8)
+	PushU32LE(out, 0) // patched after payload is written
+	// "WEBP"
+	out.Push(0x57 as U8)
+	out.Push(0x45 as U8)
+	out.Push(0x42 as U8)
+	out.Push(0x50 as U8)
+	// "VP8L"
+	out.Push(0x56 as U8)
+	out.Push(0x50 as U8)
+	out.Push(0x38 as U8)
+	out.Push(0x4C as U8)
+	PushU32LE(out, 0) // patched after payload is written
+	let bw = Vp8lBitWriterInto(out)
+	Vp8lBwWriteBits(bw, VP8L_SIGNATURE, 8)
+	Vp8lBwWriteBits(bw, width - 1, 14)
+	Vp8lBwWriteBits(bw, height - 1, 14)
+	let alphaBit = if alphaUsed { 1 } else { 0 }
+	Vp8lBwWriteBits(bw, alphaBit, 1)
+	Vp8lBwWriteBits(bw, 0, 3) // version = 0
+
+	// Transform: SubtractGreen only.
+	Vp8lBwWriteBits(bw, 1, 1) // transform present
+	Vp8lBwWriteBits(bw, VP8L_TRANSFORM_SUBTRACT_GREEN, 2)
+	Vp8lBwWriteBits(bw, 0, 1) // no more transforms
+
+	Vp8lBwWriteBits(bw, 0, 1) // useColorCache = 0
+	Vp8lBwWriteBits(bw, 0, 1) // useMeta = 0
+
+	let tGreen = Vp8lWriteHuffmanTree(bw, greenFreq)
+	let tRed = Vp8lWriteHuffmanTree(bw, redFreq)
+	let tBlue = Vp8lWriteHuffmanTree(bw, blueFreq)
+	let tAlpha = Vp8lWriteHuffmanTree(bw, alphaFreq)
+	let tDist = Vp8lWriteHuffmanTree(bw, distFreq)
+
+	var ti: I64 = 0
+	for ti < tokKind.Len() {
+		if tokKind[ti] == 0 {
+			let p = argb[tokVal[ti]]
+			let a = (p >> 24 as U32 & 0xFF as U32) as I64
+			let r = (p >> 16 as U32 & 0xFF as U32) as I64
+			let g = (p >> 8 as U32 & 0xFF as U32) as I64
+			let b = (p & 0xFF as U32) as I64
+			Vp8lBwWriteBits(bw, tGreen.revCodes[g], tGreen.lens[g])
+			Vp8lBwWriteBits(bw, tRed.revCodes[r], tRed.lens[r])
+			Vp8lBwWriteBits(bw, tBlue.revCodes[b], tBlue.lens[b])
+			Vp8lBwWriteBits(bw, tAlpha.revCodes[a], tAlpha.lens[a])
+		} else {
+			let lenEnc = Vp8lEncodePrefixVal(tokVal[ti])
+			let gSym = 256 + lenEnc.code
+			Vp8lBwWriteBits(bw, tGreen.revCodes[gSym], tGreen.lens[gSym])
+			if lenEnc.extraBits > 0 {
+				Vp8lBwWriteBits(bw, lenEnc.extraVal, lenEnc.extraBits)
+			}
+			let planeDist = Vp8lDistanceToPlaneCode(width, tokDist[ti])
+			let distEnc = Vp8lEncodePrefixVal(planeDist)
+			Vp8lBwWriteBits(bw, tDist.revCodes[distEnc.code], tDist.lens[distEnc.code])
+			if distEnc.extraBits > 0 {
+				Vp8lBwWriteBits(bw, distEnc.extraVal, distEnc.extraBits)
+			}
+		}
+		ti += 1
+	}
+
+	Vp8lBwFlush(bw)
+
+	let payloadLen = out.Len() - 20
+	let pad = payloadLen & 1
+	if pad == 1 {
+		out.Push(0 as U8)
+	}
+	let riffSize = 4 + 8 + payloadLen + pad
+	out[4] = (riffSize & 0xFF) as U8
+	out[5] = (riffSize >> 8 & 0xFF) as U8
+	out[6] = (riffSize >> 16 & 0xFF) as U8
+	out[7] = (riffSize >> 24 & 0xFF) as U8
+	out[16] = (payloadLen & 0xFF) as U8
+	out[17] = (payloadLen >> 8 & 0xFF) as U8
+	out[18] = (payloadLen >> 16 & 0xFF) as U8
+	out[19] = (payloadLen >> 24 & 0xFF) as U8
+
+	.Ok(out)
+}

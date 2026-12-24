@@ -1,0 +1,526 @@
+// WebP Lossless (VP8L / RFC 9649) constants, static tables, predictors, bit reader, and Huffman decoder.
+
+const VP8L_SIGNATURE: I64 = 0x2F
+const VP8L_TRANSFORM_PREDICTOR: I64 = 0
+const VP8L_TRANSFORM_COLOR: I64 = 1
+const VP8L_TRANSFORM_SUBTRACT_GREEN: I64 = 2
+const VP8L_TRANSFORM_COLOR_INDEXING: I64 = 3
+const VP8L_MAX_HUFF_BITS: I64 = 15
+const VP8L_MAX_HUFFMAN_GROUPS: I64 = 4096
+const VP8L_NUM_LENGTH_CODES: I64 = 24
+const VP8L_NUM_DISTANCE_CODES: I64 = 40
+const VP8L_COLOR_CACHE_HASH_MULT: U32 = 0x1E35A7BD as U32
+
+// RFC 9649 Section 4.2.2 code-length alphabet permutation order.
+const VP8L_CODE_LENGTH_ORDER: Slice[I64] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+// RFC 9649 Section 4.2.2 120-entry 2D distance map (xi values).
+const VP8L_DIST_MAP_X: Slice[I64] = [0, 1, 1, -1, 0, 2, 1, -1, 2, -2, 2, -2, 0, 3, 1, -1, 3, -3, 2, -2, 3, -3, 0, 4, 1, -1, 4, -4, 3, -3, 2, -2, 4, -4, 0, 5, 1, -1, 5, -5, 2, -2, 5, -5, 4, -4, 3, -3, 5, -5, 3, -3, 0, 6, 1, -1, 6, -6, 2, -2, 6, -6, 4, -4, 3, -3, 6, -6, 5, -5, 4, -4, 6, -6, 4, -4, 0, 7, 1, -1, 7, -7, 5, -5, 6, -6, 5, -5, 2, -2, 7, -7, 3, -3, 7, -7, 4, -4, 7, -7, 0, 8, 1, -1, 8, -8, 6, -6, 5, -5, 7, -7, 2, -2, 8, -8, 3, -3, 8, -8]
+
+// RFC 9649 Section 4.2.2 120-entry 2D distance map (yi values).
+const VP8L_DIST_MAP_Y: Slice[I64] = [1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3, 1, 1, 3, 3, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 4, 4, 2, 2, 5, 0, 5, 5, 1, 1, 5, 5, 2, 2, 3, 3, 4, 4, 3, 3, 5, 5, 6, 0, 6, 6, 1, 1, 6, 6, 2, 2, 4, 4, 6, 6, 3, 3, 4, 4, 5, 5, 4, 4, 6, 6, 7, 0, 7, 7, 1, 1, 5, 5, 5, 5, 6, 6, 7, 7, 2, 2, 7, 7, 3, 3, 7, 7, 4, 4, 8, 0, 8, 8, 1, 1, 6, 6, 7, 7, 5, 5, 8, 8, 2, 2, 8, 8, 3, 3]
+
+@NoGC
+fun Vp8lSubSampleSize(size: I64, bits: I64) -> I64 {
+	size + (1 << bits) - 1 >> bits
+}
+
+@NoGC
+fun Vp8lReverseBits(code: I64, len: I64) -> I64 {
+	var rev: I64 = 0
+	var c = code
+	var i: I64 = 0
+	for i < len {
+		rev = rev << 1 | c & 1
+		c = c >> 1
+		i += 1
+	}
+	rev
+}
+
+@NoGC
+fun Vp8lSignExtend8(v: I64) -> I64 {
+	let b = v & 0xFF
+	if b >= 128 {
+		b - 256
+	} else {
+		b
+	}
+}
+
+@NoGC
+fun Vp8lPackArgb(a: I64, r: I64, g: I64, b: I64) -> U32 {
+	((a & 0xFF) << 24 | (r & 0xFF) << 16 | (g & 0xFF) << 8 | b & 0xFF) as U32
+}
+
+@NoGC
+fun Vp8lAddPixels(a: U32, b: U32) -> U32 {
+	let aa = (a >> 24 as U32 & 0xFF as U32) + (b >> 24 as U32 & 0xFF as U32) & 0xFF as U32
+	let rr = (a >> 16 as U32 & 0xFF as U32) + (b >> 16 as U32 & 0xFF as U32) & 0xFF as U32
+	let gg = (a >> 8 as U32 & 0xFF as U32) + (b >> 8 as U32 & 0xFF as U32) & 0xFF as U32
+	let bb = (a & 0xFF as U32) + (b & 0xFF as U32) & 0xFF as U32
+	aa << 24 as U32 | rr << 16 as U32 | gg << 8 as U32 | bb
+}
+
+@NoGC
+fun Vp8lAverage2(a: U32, b: U32) -> U32 {
+	let aa = (a >> 24 as U32 & 0xFF as U32) as I64 + (b >> 24 as U32 & 0xFF as U32) as I64 >> 1 & 0xFF
+	let rr = (a >> 16 as U32 & 0xFF as U32) as I64 + (b >> 16 as U32 & 0xFF as U32) as I64 >> 1 & 0xFF
+	let gg = (a >> 8 as U32 & 0xFF as U32) as I64 + (b >> 8 as U32 & 0xFF as U32) as I64 >> 1 & 0xFF
+	let bb = (a & 0xFF as U32) as I64 + (b & 0xFF as U32) as I64 >> 1 & 0xFF
+	Vp8lPackArgb(aa, rr, gg, bb)
+}
+
+@NoGC
+fun Vp8lSelectPredictor(left: U32, top: U32, topLeft: U32) -> U32 {
+	let la = (left >> 24 as U32 & 0xFF as U32) as I64
+	let lr = (left >> 16 as U32 & 0xFF as U32) as I64
+	let lg = (left >> 8 as U32 & 0xFF as U32) as I64
+	let lb = (left & 0xFF as U32) as I64
+
+	let ta = (top >> 24 as U32 & 0xFF as U32) as I64
+	let tr = (top >> 16 as U32 & 0xFF as U32) as I64
+	let tg = (top >> 8 as U32 & 0xFF as U32) as I64
+	let tb = (top & 0xFF as U32) as I64
+
+	let tla = (topLeft >> 24 as U32 & 0xFF as U32) as I64
+	let tlr = (topLeft >> 16 as U32 & 0xFF as U32) as I64
+	let tlg = (topLeft >> 8 as U32 & 0xFF as U32) as I64
+	let tlb = (topLeft & 0xFF as U32) as I64
+
+	let pL = AbsI64(ta - tla) + AbsI64(tr - tlr) + AbsI64(tg - tlg) + AbsI64(tb - tlb)
+	let pT = AbsI64(la - tla) + AbsI64(lr - tlr) + AbsI64(lg - tlg) + AbsI64(lb - tlb)
+	if pL <= pT {
+		left
+	} else {
+		top
+	}
+}
+
+@NoGC
+fun Vp8lClampAddSubtractFull(a: U32, b: U32, c: U32) -> U32 {
+	let aa = ClampI64((a >> 24 as U32 & 0xFF as U32) as I64 + (b >> 24 as U32 & 0xFF as U32) as I64 - (c >> 24 as U32 & 0xFF as U32) as I64, 0, 255)
+	let rr = ClampI64((a >> 16 as U32 & 0xFF as U32) as I64 + (b >> 16 as U32 & 0xFF as U32) as I64 - (c >> 16 as U32 & 0xFF as U32) as I64, 0, 255)
+	let gg = ClampI64((a >> 8 as U32 & 0xFF as U32) as I64 + (b >> 8 as U32 & 0xFF as U32) as I64 - (c >> 8 as U32 & 0xFF as U32) as I64, 0, 255)
+	let bb = ClampI64((a & 0xFF as U32) as I64 + (b & 0xFF as U32) as I64 - (c & 0xFF as U32) as I64, 0, 255)
+	Vp8lPackArgb(aa, rr, gg, bb)
+}
+
+@NoGC
+fun Vp8lClampAddSubtractHalf(a: U32, b: U32) -> U32 {
+	let aa0 = (a >> 24 as U32 & 0xFF as U32) as I64
+	let rr0 = (a >> 16 as U32 & 0xFF as U32) as I64
+	let gg0 = (a >> 8 as U32 & 0xFF as U32) as I64
+	let bb0 = (a & 0xFF as U32) as I64
+	let ba0 = (b >> 24 as U32 & 0xFF as U32) as I64
+	let br0 = (b >> 16 as U32 & 0xFF as U32) as I64
+	let bg0 = (b >> 8 as U32 & 0xFF as U32) as I64
+	let bb1 = (b & 0xFF as U32) as I64
+
+	let aa = ClampI64(aa0 + (aa0 - ba0) / 2, 0, 255)
+	let rr = ClampI64(rr0 + (rr0 - br0) / 2, 0, 255)
+	let gg = ClampI64(gg0 + (gg0 - bg0) / 2, 0, 255)
+	let bb = ClampI64(bb0 + (bb0 - bb1) / 2, 0, 255)
+	Vp8lPackArgb(aa, rr, gg, bb)
+}
+
+@NoGC
+fun Vp8lColorTransformDelta(t: I64, c: I64) -> I64 {
+	Vp8lSignExtend8(t) * Vp8lSignExtend8(c) >> 5
+}
+
+// --- LSB-First VP8L Bit Reader ---
+
+struct Vp8lBitReader {
+	data: List[U8]
+	pos: I64
+	end: I64
+	bitBuf: U64
+	bitCount: I64
+}
+
+fun Vp8lBitReaderNew(data: List[U8], start: I64, end: I64) -> ^Vp8lBitReader {
+	box Vp8lBitReader{
+		data: data
+		pos: start
+		end: end
+		bitBuf: 0 as U64
+		bitCount: 0
+	}
+}
+
+@NoGC
+fun Vp8lBrRefill(br: ^Vp8lBitReader, need: I64) {
+	for br.bitCount < need && br.pos < br.end {
+		let b = br.data[br.pos] as U64
+		br.bitBuf = br.bitBuf | b << br.bitCount as U64
+		br.bitCount += 8
+		br.pos += 1
+	}
+}
+
+@NoGC
+fun Vp8lBrReadBits(br: ^Vp8lBitReader, n: I64) -> Result[I64, String] {
+	if n == 0 { return .Ok(0) }
+	Vp8lBrRefill(br, n)
+	if br.bitCount < n { return .Err("webp: unexpected EOF in VP8L bitstream") }
+	let mask = (1 as U64 << n as U64) - 1 as U64
+	let v = (br.bitBuf & mask) as I64
+	br.bitBuf = br.bitBuf >> n as U64
+	br.bitCount -= n
+	.Ok(v)
+}
+
+// --- LSB-First Canonical Huffman Tree (Trie + 8-bit Fast LUT) ---
+
+struct Vp8lHuffTree {
+	isSingle: Bool
+	singleSym: I64
+	fastSym: List[I64]
+	fastLen: List[I64]
+	left: List[I64]
+	right: List[I64]
+	nodeSym: List[I64]
+}
+
+fun Vp8lSingleHuffTree(sym: I64) -> Vp8lHuffTree {
+	Vp8lHuffTree{
+		isSingle: true
+		singleSym: sym
+		fastSym: []
+		fastLen: []
+		left: []
+		right: []
+		nodeSym: []
+	}
+}
+
+fun Vp8lBuildHuffTree(codeLengths: List[I64]) -> Result[Vp8lHuffTree, String] {
+	let n = codeLengths.Len()
+	let blCount = AllocZeroI64(VP8L_MAX_HUFF_BITS + 1)
+	var numNonZero: I64 = 0
+	var lastNonZero: I64 = -1
+	var maxLen: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let cl = codeLengths[i]
+		if cl < 0 || cl > VP8L_MAX_HUFF_BITS {
+			return .Err("webp: invalid Huffman code length ${cl}")
+		}
+		if cl > 0 {
+			blCount[cl] += 1
+			numNonZero += 1
+			lastNonZero = i
+			if cl > maxLen {
+				maxLen = cl
+			}
+		}
+		i += 1
+	}
+
+	if numNonZero == 0 { return .Ok(Vp8lSingleHuffTree(0)) }
+	if numNonZero == 1 { return .Ok(Vp8lSingleHuffTree(lastNonZero)) }
+
+	// Verify Kraft sum for a valid complete prefix tree.
+	var kraft: I64 = 0
+	var b: I64 = 1
+	for b <= VP8L_MAX_HUFF_BITS {
+		kraft += blCount[b] * (1 << VP8L_MAX_HUFF_BITS - b)
+		b += 1
+	}
+	let fullKraft = 1 << VP8L_MAX_HUFF_BITS
+	if kraft != fullKraft {
+		return .Err("webp: invalid Huffman tree Kraft sum ${kraft} != ${fullKraft}")
+	}
+
+	let nextCode = AllocZeroI64(VP8L_MAX_HUFF_BITS + 1)
+	var code: I64 = 0
+	var bits: I64 = 1
+	for bits <= VP8L_MAX_HUFF_BITS {
+		code = code + blCount[bits - 1] << 1
+		nextCode[bits] = code
+		bits += 1
+	}
+
+	let fastSym = AllocZeroI64(256)
+	let fastLen = AllocZeroI64(256)
+	// Most trees stay well below `2 * n` trie nodes; cap the reservation for tiny
+	// or adversarial alphabets without risking multiplication overflow.
+	let nodeCap = if n > 4096 { 4096 } else { n * 2 + 1 }
+	let left: List[I64] = List[I64].WithCapacity(nodeCap)
+	let right: List[I64] = List[I64].WithCapacity(nodeCap)
+	let nodeSym: List[I64] = List[I64].WithCapacity(nodeCap)
+	left.Push(-1)
+	right.Push(-1)
+	nodeSym.Push(-1)
+
+	var sym: I64 = 0
+	for sym < n {
+		let cl = codeLengths[sym]
+		if cl > 0 {
+			let c = nextCode[cl]
+			nextCode[cl] = c + 1
+			let rev = Vp8lReverseBits(c, cl)
+
+			// Populate 8-bit fast LUT for codes <= 8 bits.
+			if cl <= 8 {
+				let step = 1 << cl
+				var idx = rev
+				for idx < 256 {
+					fastSym[idx] = sym
+					fastLen[idx] = cl
+					idx += step
+				}
+			}
+
+			// Insert into binary trie (LSB-first bit order).
+			var cur: I64 = 0
+			var bitIdx: I64 = 0
+			for bitIdx < cl {
+				let bit = rev >> bitIdx & 1
+				if bit == 0 {
+					var nxt = left[cur]
+					if nxt < 0 {
+						nxt = left.Len()
+						left.Push(-1)
+						right.Push(-1)
+						nodeSym.Push(-1)
+						left[cur] = nxt
+					}
+					cur = nxt
+				} else {
+					var nxt = right[cur]
+					if nxt < 0 {
+						nxt = left.Len()
+						left.Push(-1)
+						right.Push(-1)
+						nodeSym.Push(-1)
+						right[cur] = nxt
+					}
+					cur = nxt
+				}
+				bitIdx += 1
+			}
+			nodeSym[cur] = sym
+		}
+		sym += 1
+	}
+
+	.Ok(Vp8lHuffTree{
+		isSingle: false
+		singleSym: 0
+		fastSym: fastSym
+		fastLen: fastLen
+		left: left
+		right: right
+		nodeSym: nodeSym
+	})
+}
+
+@NoGC
+fun Vp8lDecodeSymbol(br: ^Vp8lBitReader, tree: Vp8lHuffTree) -> Result[I64, String] {
+	if tree.isSingle { return .Ok(tree.singleSym) }
+	Vp8lBrRefill(br, 8)
+	let peekIdx = (br.bitBuf & 0xFF as U64) as I64
+	let fl = tree.fastLen[peekIdx]
+	if fl > 0 && fl <= br.bitCount {
+		br.bitBuf = br.bitBuf >> fl as U64
+		br.bitCount -= fl
+		return .Ok(tree.fastSym[peekIdx])
+	}
+	var cur: I64 = 0
+	for true {
+		let bit = match Vp8lBrReadBits(br, 1) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if bit == 0 {
+			cur = tree.left[cur]
+		} else {
+			cur = tree.right[cur]
+		}
+		if cur < 0 { return .Err("webp: invalid Huffman code in VP8L stream") }
+		let s = tree.nodeSym[cur]
+		if s >= 0 { return .Ok(s) }
+	}
+	.Err("webp: unreachable Huffman decode state")
+}
+
+fun Vp8lReadHuffmanCode(br: ^Vp8lBitReader, alphabetSize: I64) -> Result[Vp8lHuffTree, String] {
+	let simpleCode = match Vp8lBrReadBits(br, 1) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	if simpleCode == 1 {
+		let numSymbols = match Vp8lBrReadBits(br, 1) {
+			.Ok(v) => v + 1
+			.Err(e) => return .Err(e)
+		}
+		let isFirst8 = match Vp8lBrReadBits(br, 1) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		let firstBits = if isFirst8 == 1 { 8 } else { 1 }
+		let sym0 = match Vp8lBrReadBits(br, firstBits) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if sym0 >= alphabetSize {
+			return .Err("webp: simple Huffman symbol ${sym0} >= alphabet ${alphabetSize}")
+		}
+		if numSymbols == 1 { return .Ok(Vp8lSingleHuffTree(sym0)) }
+		let sym1 = match Vp8lBrReadBits(br, 8) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if sym1 >= alphabetSize {
+			return .Err("webp: simple Huffman symbol ${sym1} >= alphabet ${alphabetSize}")
+		}
+		// 2-symbol simple code: sym0 -> 1-bit code 0, sym1 -> 1-bit code 1.
+		let fastSym = AllocZeroI64(256)
+		let fastLen = AllocZeroI64(256)
+		var i: I64 = 0
+		for i < 256 {
+			if i & 1 == 0 {
+				fastSym[i] = sym0
+			} else {
+				fastSym[i] = sym1
+			}
+			fastLen[i] = 1
+			i += 1
+		}
+		return .Ok(Vp8lHuffTree{
+			isSingle: false
+			singleSym: 0
+			fastSym: fastSym
+			fastLen: fastLen
+			left: [1, -1, -1]
+			right: [2, -1, -1]
+			nodeSym: [-1, sym0, sym1]
+		})
+	}
+
+	// Normal code-length-coded Huffman table.
+	let numCodeLenCodes = match Vp8lBrReadBits(br, 4) {
+		.Ok(v) => v + 4
+		.Err(e) => return .Err(e)
+	}
+	let order = VP8L_CODE_LENGTH_ORDER
+	let clCodeLengths = AllocZeroI64(19)
+	var ci: I64 = 0
+	for ci < numCodeLenCodes {
+		let cl = match Vp8lBrReadBits(br, 3) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		clCodeLengths[order[ci]] = cl
+		ci += 1
+	}
+
+	let clTree = match Vp8lBuildHuffTree(clCodeLengths) {
+		.Ok(t) => t
+		.Err(e) => return .Err(e)
+	}
+
+	let useMaxSymbol = match Vp8lBrReadBits(br, 1) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+
+	var maxSymbol = alphabetSize
+	if useMaxSymbol == 1 {
+		let lenNBits = match Vp8lBrReadBits(br, 3) {
+			.Ok(v) => 2 + 2 * v
+			.Err(e) => return .Err(e)
+		}
+		let ms = match Vp8lBrReadBits(br, lenNBits) {
+			.Ok(v) => 2 + v
+			.Err(e) => return .Err(e)
+		}
+		if ms > alphabetSize {
+			return .Err("webp: maxSymbol ${ms} exceeds alphabet size ${alphabetSize}")
+		}
+		maxSymbol = ms
+	}
+
+	let codeLengths = AllocZeroI64(alphabetSize)
+	var prevCodeLen: I64 = 8
+	var sym: I64 = 0
+	var remaining = maxSymbol
+	for sym < alphabetSize {
+		if remaining == 0 { break }
+		remaining -= 1
+		let codeLen = match Vp8lDecodeSymbol(br, clTree) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if codeLen < 16 {
+			codeLengths[sym] = codeLen
+			sym += 1
+			if codeLen != 0 {
+				prevCodeLen = codeLen
+			}
+		} else if codeLen == 16 {
+			let rep = match Vp8lBrReadBits(br, 2) {
+				.Ok(v) => v + 3
+				.Err(e) => return .Err(e)
+			}
+			if sym + rep > alphabetSize {
+				return .Err("webp: code-length repeat 16 exceeds alphabet size")
+			}
+			var r: I64 = 0
+			for r < rep {
+				codeLengths[sym] = prevCodeLen
+				sym += 1
+				r += 1
+			}
+		} else if codeLen == 17 {
+			let rep = match Vp8lBrReadBits(br, 3) {
+				.Ok(v) => v + 3
+				.Err(e) => return .Err(e)
+			}
+			if sym + rep > alphabetSize {
+				return .Err("webp: code-length zero repeat 17 exceeds alphabet size")
+			}
+			sym += rep
+		} else if codeLen == 18 {
+			let rep = match Vp8lBrReadBits(br, 7) {
+				.Ok(v) => v + 11
+				.Err(e) => return .Err(e)
+			}
+			if sym + rep > alphabetSize {
+				return .Err("webp: code-length zero repeat 18 exceeds alphabet size")
+			}
+			sym += rep
+		} else {
+			return .Err("webp: invalid code-length symbol ${codeLen}")
+		}
+	}
+
+	Vp8lBuildHuffTree(codeLengths)
+}
+
+@NoGC
+fun Vp8lDecodePrefixCode(br: ^Vp8lBitReader, prefixCode: I64) -> Result[I64, String] {
+	if prefixCode < 4 { return .Ok(prefixCode + 1) }
+	let extraBits = prefixCode - 2 >> 1
+	let offset = 2 + (prefixCode & 1) << extraBits
+	let extra = match Vp8lBrReadBits(br, extraBits) {
+		.Ok(v) => v
+		.Err(e) => return .Err(e)
+	}
+	.Ok(offset + extra + 1)
+}
+
+@NoGC
+fun Vp8lPlaneCodeToDistance(xsize: I64, planeCode: I64, mapX: Slice[I64], mapY: Slice[I64]) -> I64 {
+	if planeCode > 120 { return planeCode - 120 }
+	let xi = mapX[planeCode - 1]
+	let yi = mapY[planeCode - 1]
+	let dist = xi + yi * xsize
+	if dist < 1 {
+		1
+	} else {
+		dist
+	}
+}
