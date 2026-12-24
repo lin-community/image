@@ -251,7 +251,7 @@ pub fun DecodePng(data: List[U8]) -> Result[Image, String] {
 
 	let rawScanlines = match gzip.ZlibDecompressWithLimit(idat, expectedRawLen) {
 		.Ok(buf) => buf
-		.Err(msg) => return .Err("png: invalid IDAT zlib stream: ${msg}")
+		.Err(e) => return .Err("png: invalid IDAT zlib stream: ${e.ToString()}")
 	}
 
 	let pixelCount = width * height
