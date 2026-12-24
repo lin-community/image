@@ -1,0 +1,60 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec
+- `pub const MAX_IMAGE_DIMENSION: I64` — Maximum supported image dimension in pixels for safety against malformed headers.
+- `pub const MAX_IMAGE_PIXELS: I64` — Maximum supported total pixel count (`64` megapixels) for decoded images.
+- `pub struct Color { pub r: U8 pub g: U8 pub b: U8 pub a: U8 }` — An 8-bit-per-channel RGBA color.
+- `pub fun Color.Rgb(r: U8, g: U8, b: U8) -> Color` — Creates an opaque RGB color (`a = 255`).
+- `pub fun Color.Rgba(r: U8, g: U8, b: U8, a: U8) -> Color` — Creates an RGBA color.
+- `pub fun Color.Equals(self, other: Color) -> Bool` — Returns `true` if all four RGBA channels match `other`.
+- `pub fun Color.ToString(self) -> String`
+- `pub enum ImageFormat { Jpeg Webp Unknown }` — Detected container/codec format of an encoded image byte stream.
+- `pub fun ImageFormat.Name(self) -> String` — Returns a human-readable format name.
+- `pub fun ImageFormat.ToString(self) -> String`
+- `pub struct Image { pub width: I64 pub height: I64 pub pixels: List[U8] }` — Row-major RGBA8 pixel buffer (`pixels.Len() == width * height * 4`).
+- `pub fun Image.TryNew(width: I64, height: I64) -> Result[Image,String]` — Validates dimensions and allocates a transparent-black RGBA8 image buffer.
+- `pub fun Image.New(width: I64, height: I64) -> Image` — Allocates a `width x height` transparent-black RGBA8 image buffer.
+- `pub fun Image.Filled(width: I64, height: I64, color: Color) -> Image` — Allocates a `width x height` RGBA8 image filled with `color`.
+- `pub fun Image.FromPixels(width: I64, height: I64, pixels: List[U8]) -> Result[Image,String]` — Validates and constructs an `Image` from raw RGBA8 `pixels`.
+- `pub fun Image.ByteLen(self) -> I64` — Returns the total byte length of the RGBA8 pixel buffer.
+- `pub fun Image.RowStride(self) -> I64` — Returns the RGBA8 row stride in bytes (`width * 4`).
+- `pub fun Image.Blit(self, src: Image, dstX: I64, dstY: I64)` — Copies `src` over this image at `(dstX, dstY)` in place, clipping to bounds.
+- `pub fun Image.Clone(self) -> Image` — Returns a deep copy of this image.
+- `pub fun Image.GetPixel(self, x: I64, y: I64) -> Option[Color]` — Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
+- `pub fun Image.SetPixel(self, x: I64, y: I64, color: Color)` — Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are ignored.
+- `pub fun Image.Crop(self, x: I64, y: I64, width: I64, height: I64) -> Result[Image,String]` — Extracts the rectangular region `[x..x+width, y..y+height)`.
+- `pub fun Image.FlipHorizontal(self) -> Image` — Returns a horizontally mirrored copy of this image.
+- `pub fun Image.FlipVertical(self) -> Image` — Returns a vertically mirrored copy of this image.
+- `pub fun Image.ResizeNearest(self, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes this image to `newWidth x newHeight` using nearest-neighbor sampling.
+- `pub fun Image.ResizeBilinear(self, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes this image to `newWidth x newHeight` using bilinear interpolation.
+- `pub fun Image.ToGrayscale(self) -> Image` — Converts this image to BT.601 grayscale while preserving the alpha channel.
+- `pub fun DetectFormat(bytes: List[U8]) -> ImageFormat` — Detects the image format from magic bytes (`JPEG` or `WebP`).
+- `pub fun Decode(bytes: List[U8]) -> Result[Image,String]` — Decodes an encoded JPEG or lossless WebP image automatically using magic-byte detection.
+- `pub fun GetPixel(img: Image, x: I64, y: I64) -> Option[Color]` — Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
+- `pub fun SetPixel(img: Image, x: I64, y: I64, color: Color)` — Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are safely ignored.
+- `pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Image,String]` — Extracts the sub-rectangle `[x..x+width, y..y+height)` from `img`.
+- `pub fun FlipHorizontal(img: Image) -> Image` — Returns a horizontally mirrored copy of `img`.
+- `pub fun FlipVertical(img: Image) -> Image` — Returns a vertically mirrored copy of `img`.
+- `pub fun Blit(dst: Image, src: Image, dstX: I64, dstY: I64)` — Copies `src` into `dst` at `(dstX, dstY)` in place, clipping to destination bounds.
+- `pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes `img` to `newWidth x newHeight` using nearest-neighbor sampling.
+- `pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes `img` to `newWidth x newHeight` using center-aligned bilinear interpolation.
+- `pub fun ToGrayscale(img: Image) -> Image` — Converts `img` to BT.601 grayscale (`R = G = B = luma`) while preserving the alpha channel.
+- `pub fun DecodeJpeg(data: List[U8]) -> Result[Image,String]` — Decodes a Baseline JPEG (ITU-T T.81 / JFIF) byte stream into an RGBA8 `Image`.
+- `pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8],String]` — Encodes an RGBA8 `Image` into a JFIF Baseline JPEG byte stream (`quality` clamped to `1..100`).
+- `pub fun DecodeWebp(data: List[U8]) -> Result[Image,String]` — Decodes a RIFF WebP Lossless (`VP8L`, including `VP8X` extended container) byte stream into an RGBA8 `Image`.
+- `pub fun EncodeWebpLossless(img: Image) -> Result[List[U8],String]` — Encodes an RGBA8 `Image` into a lossless RIFF WebP (`VP8L` / RFC 9649) byte stream.
+
