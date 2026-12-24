@@ -14,7 +14,7 @@
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
 ## Module `src`
-Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec
+Pure-Lin PNG, JPEG (ITU-T T.81 / JFIF), and WebP Lossless (VP8L / RFC 9649) image codec
 - `pub const MAX_IMAGE_DIMENSION: I64` — Maximum supported image dimension in pixels for safety against malformed headers.
 - `pub const MAX_IMAGE_PIXELS: I64` — Maximum supported total pixel count (`64` megapixels) for decoded images.
 - `pub struct Color { pub r: U8 pub g: U8 pub b: U8 pub a: U8 }` — An 8-bit-per-channel RGBA color.
@@ -22,7 +22,7 @@ Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image code
 - `pub fun Color.Rgba(r: U8, g: U8, b: U8, a: U8) -> Color` — Creates an RGBA color.
 - `pub fun Color.Equals(self, other: Color) -> Bool` — Returns `true` if all four RGBA channels match `other`.
 - `pub fun Color.ToString(self) -> String`
-- `pub enum ImageFormat { Jpeg Webp Unknown }` — Detected container/codec format of an encoded image byte stream.
+- `pub enum ImageFormat { Png Jpeg Webp Unknown }` — Detected container/codec format of an encoded image byte stream.
 - `pub fun ImageFormat.Name(self) -> String` — Returns a human-readable format name.
 - `pub fun ImageFormat.ToString(self) -> String`
 - `pub struct Image { pub width: I64 pub height: I64 pub pixels: List[U8] }` — Row-major RGBA8 pixel buffer (`pixels.Len() == width * height * 4`).
@@ -42,8 +42,8 @@ Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image code
 - `pub fun Image.ResizeNearest(self, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes this image to `newWidth x newHeight` using nearest-neighbor sampling.
 - `pub fun Image.ResizeBilinear(self, newWidth: I64, newHeight: I64) -> Result[Image,String]` — Resizes this image to `newWidth x newHeight` using bilinear interpolation.
 - `pub fun Image.ToGrayscale(self) -> Image` — Converts this image to BT.601 grayscale while preserving the alpha channel.
-- `pub fun DetectFormat(bytes: List[U8]) -> ImageFormat` — Detects the image format from magic bytes (`JPEG` or `WebP`).
-- `pub fun Decode(bytes: List[U8]) -> Result[Image,String]` — Decodes an encoded JPEG or lossless WebP image automatically using magic-byte detection.
+- `pub fun DetectFormat(bytes: List[U8]) -> ImageFormat` — Detects the image format from magic bytes (`PNG`, `JPEG`, or `WebP`).
+- `pub fun Decode(bytes: List[U8]) -> Result[Image,String]` — Decodes an encoded PNG, JPEG, or lossless WebP image automatically using magic-byte detection.
 - `pub fun GetPixel(img: Image, x: I64, y: I64) -> Option[Color]` — Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
 - `pub fun SetPixel(img: Image, x: I64, y: I64, color: Color)` — Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are safely ignored.
 - `pub fun Crop(img: Image, x: I64, y: I64, width: I64, height: I64) -> Result[Image,String]` — Extracts the sub-rectangle `[x..x+width, y..y+height)` from `img`.
@@ -55,6 +55,8 @@ Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image code
 - `pub fun ToGrayscale(img: Image) -> Image` — Converts `img` to BT.601 grayscale (`R = G = B = luma`) while preserving the alpha channel.
 - `pub fun DecodeJpeg(data: List[U8]) -> Result[Image,String]` — Decodes a Baseline JPEG (ITU-T T.81 / JFIF) byte stream into an RGBA8 `Image`.
 - `pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8],String]` — Encodes an RGBA8 `Image` into a JFIF Baseline JPEG byte stream (`quality` clamped to `1..100`).
+- `pub fun DecodePng(data: List[U8]) -> Result[Image,String]` — Decodes an 8-bit non-interlaced PNG byte stream into an RGBA8 `Image`.
+- `pub fun EncodePng(img: Image) -> Result[List[U8],String]` — Encodes an RGBA8 `Image` into an 8-bit RGBA PNG byte stream.
 - `pub fun DecodeWebp(data: List[U8]) -> Result[Image,String]` — Decodes a RIFF WebP Lossless (`VP8L`, including `VP8X` extended container) byte stream into an RGBA8 `Image`.
 - `pub fun EncodeWebpLossless(img: Image) -> Result[List[U8],String]` — Encodes an RGBA8 `Image` into a lossless RIFF WebP (`VP8L` / RFC 9649) byte stream.
 

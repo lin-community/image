@@ -1,10 +1,11 @@
 [package]
 name = "image"
-version = "0.2.1"
+version = "0.2.2"
 lin = ">=0.21.0"
 entry = "src"
-description = "Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library."
-description_zh = "纯 Lin 实现的 JPEG (ITU-T T.81 / JFIF) 与无损 WebP (VP8L / RFC 9649) 图像编解码与 RGBA8 像素缓冲处理库。"
+description = "Pure-Lin PNG, JPEG (ITU-T T.81 / JFIF), and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library."
+description_zh = "纯 Lin 实现的 PNG、JPEG (ITU-T T.81 / JFIF) 与无损 WebP (VP8L / RFC 9649) 图像编解码与 RGBA8 像素缓冲处理库。"
 license = "Apache-2.0"
 
 [dependencies]
+"lin-community/gzip" = ">=0.2.6"

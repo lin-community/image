@@ -1,0 +1,329 @@
+//! Pure-Lin single-pass CRC-verified PNG decoder (ISO/IEC 15948 / RFC 2083).
+//!
+//! Validates IHDR dimensions against `MAX_IMAGE_DIMENSION` / `MAX_IMAGE_PIXELS`
+//! before allocating pixel or scanline buffers, verifies chunk CRC-32 values, and
+//! decompresses concatenated `IDAT` streams once via `gzip.ZlibDecompressWithLimit`
+//! to defend against zlib bombs.
+
+import gzip
+
+fun PngUnfilterInto(raw: List[U8], dst: List[U8], width: I64, height: I64, bpp: I64) -> Result[Bool, String] {
+	let rowBytes = width * bpp
+	let expectedLen = height * (1 + rowBytes)
+	if raw.Len() != expectedLen {
+		return .Err("png: decompressed scanline length mismatch (expected ${expectedLen}, got ${raw.Len()})")
+	}
+	var y: I64 = 0
+	for y < height {
+		let srcRowStart = y * (1 + rowBytes)
+		let filterType = raw[srcRowStart]
+		let outRowStart = y * rowBytes
+		let prevRowStart = if y > 0 { (y - 1) * rowBytes } else { -1 }
+		if filterType > 4u8 {
+			return .Err("png: unknown scanline filter type ${filterType}")
+		}
+		if filterType == 0u8 {
+			dst.AppendSlice(raw[srcRowStart + 1..srcRowStart + 1 + rowBytes])
+		} else if filterType == 1u8 {
+			dst.AppendSlice(raw[srcRowStart + 1..srcRowStart + 1 + bpp])
+			var i = bpp
+			for i < rowBytes {
+				let filt = raw[srcRowStart + 1 + i] as I64
+				let a = dst[outRowStart + i - bpp] as I64
+				dst.Push((filt + a & 0xFF) as U8)
+				i += 1
+			}
+		} else if filterType == 2u8 {
+			if prevRowStart >= 0 {
+				var i: I64 = 0
+				for i < rowBytes {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let b = dst[prevRowStart + i] as I64
+					dst.Push((filt + b & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				dst.AppendSlice(raw[srcRowStart + 1..srcRowStart + 1 + rowBytes])
+			}
+		} else if filterType == 3u8 {
+			var i: I64 = 0
+			if prevRowStart >= 0 {
+				for i < bpp {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let b = dst[prevRowStart + i] as I64
+					dst.Push((filt + (b >> 1) & 0xFF) as U8)
+					i += 1
+				}
+				for i < rowBytes {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let a = dst[outRowStart + i - bpp] as I64
+					let b = dst[prevRowStart + i] as I64
+					dst.Push((filt + (a + b >> 1) & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				dst.AppendSlice(raw[srcRowStart + 1..srcRowStart + 1 + bpp])
+				i = bpp
+				for i < rowBytes {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let a = dst[outRowStart + i - bpp] as I64
+					dst.Push((filt + (a >> 1) & 0xFF) as U8)
+					i += 1
+				}
+			}
+		} else {
+			var i: I64 = 0
+			if prevRowStart >= 0 {
+				for i < bpp {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let b = dst[prevRowStart + i] as I64
+					dst.Push((filt + b & 0xFF) as U8)
+					i += 1
+				}
+				for i < rowBytes {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let a = dst[outRowStart + i - bpp] as I64
+					let b = dst[prevRowStart + i] as I64
+					let c = dst[prevRowStart + i - bpp] as I64
+					dst.Push((filt + PngPaeth(a, b, c) & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				dst.AppendSlice(raw[srcRowStart + 1..srcRowStart + 1 + bpp])
+				i = bpp
+				for i < rowBytes {
+					let filt = raw[srcRowStart + 1 + i] as I64
+					let a = dst[outRowStart + i - bpp] as I64
+					dst.Push((filt + a & 0xFF) as U8)
+					i += 1
+				}
+			}
+		}
+		y += 1
+	}
+	.Ok(true)
+}
+
+/// Decodes an 8-bit non-interlaced PNG byte stream into an RGBA8 `Image`.
+///
+/// Supports color types 0 (grayscale), 2 (RGB), 3 (indexed palette),
+/// 4 (grayscale+alpha), and 6 (RGBA), with optional `PLTE` and `tRNS` chunks.
+/// Enforces `MAX_IMAGE_DIMENSION`, `MAX_IMAGE_PIXELS`, CRC-32 validation, and
+/// bounded zlib decompression against bombs.
+pub fun DecodePng(data: List[U8]) -> Result[Image, String] {
+	if data.Len() < 33 { return .Err("png: truncated header") }
+	if data[0] != PNG_SIG_0 || data[1] != PNG_SIG_1 || data[2] != PNG_SIG_2 || data[3] != PNG_SIG_3 || data[4] != PNG_SIG_4 || data[5] != PNG_SIG_5 || data[6] != PNG_SIG_6 || data[7] != PNG_SIG_7 {
+		return .Err("png: invalid PNG signature")
+	}
+	if !PngChunkIsType(data, 12, b'I', b'H', b'D', b'R') {
+		return .Err("png: first chunk must be IHDR")
+	}
+	let ihdrLen = PngReadU32BEI64(data, 8)
+	if ihdrLen != 13 { return .Err("png: IHDR chunk must be 13 bytes") }
+	let ihdrCrcExpected = PngReadU32BE(data, 29)
+	let ihdrCrcActual = gzip.Crc32Range(data, 12, 29)
+	if ihdrCrcActual != ihdrCrcExpected {
+		return .Err("png: chunk CRC-32 mismatch")
+	}
+
+	let width = PngReadU32BEI64(data, 16)
+	let height = PngReadU32BEI64(data, 20)
+	let bitDepth = data[24]
+	let colorType = data[25]
+	let compMethod = data[26]
+	let filterMethod = data[27]
+	let interlaceMethod = data[28]
+	match ValidateImageDimensions(width, height) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
+	}
+	if bitDepth != 8u8 {
+		return .Err("png: only 8-bit depth is supported (got ${bitDepth})")
+	}
+	let bpp: I64 = if colorType == PNG_COLOR_GRAY || colorType == PNG_COLOR_PALETTE {
+		1
+	} else if colorType == PNG_COLOR_GRAY_ALPHA {
+		2
+	} else if colorType == PNG_COLOR_RGB {
+		3
+	} else if colorType == PNG_COLOR_RGBA {
+		4
+	} else {
+		0
+	}
+	if bpp == 0 {
+		return .Err("png: unsupported or invalid color type ${colorType}")
+	}
+	if compMethod != 0u8 { return .Err("png: invalid compression method in IHDR") }
+	if filterMethod != 0u8 { return .Err("png: invalid filter method in IHDR") }
+	if interlaceMethod != 0u8 {
+		return .Err("png: interlaced PNG is not supported")
+	}
+	if width > PNG_I64_MAX / bpp {
+		return .Err("png: scanline byte size overflows 64-bit address space")
+	}
+	let rowBytes = width * bpp
+	if rowBytes >= PNG_I64_MAX {
+		return .Err("png: scanline byte size overflows 64-bit address space")
+	}
+	let rowWithFilter = rowBytes + 1
+	if height > PNG_I64_MAX / rowWithFilter {
+		return .Err("png: decompressed scanline size overflows 64-bit address space")
+	}
+	let expectedRawLen = height * rowWithFilter
+
+	let idat = List[U8].WithCapacity(if data.Len() > 33 { data.Len() - 33 } else { 0 })
+	let palette: List[U8] = []
+	let trns: List[U8] = []
+	var seenPlte = false
+	var seenTrns = false
+	var seenIdat = false
+	var idatFinished = false
+	var seenIend = false
+	var pos: I64 = 33
+
+	for pos < data.Len() && !seenIend {
+		if data.Len() - pos < 12 { return .Err("png: truncated chunk header") }
+		let chunkLen = PngReadU32BEI64(data, pos)
+		if chunkLen > 2147483647 { return .Err("png: chunk length exceeds 2^31-1") }
+		let dataStart = pos + 8
+		if chunkLen > data.Len() - dataStart - 4 {
+			return .Err("png: truncated chunk payload or CRC")
+		}
+		let payloadEnd = dataStart + chunkLen
+		let expectedCrc = PngReadU32BE(data, payloadEnd)
+		let actualCrc = gzip.Crc32Range(data, pos + 4, payloadEnd)
+		if actualCrc != expectedCrc { return .Err("png: chunk CRC-32 mismatch") }
+		if PngChunkIsType(data, pos + 4, b'I', b'H', b'D', b'R') {
+			return .Err("png: duplicate IHDR chunk")
+		} else if PngChunkIsType(data, pos + 4, b'P', b'L', b'T', b'E') {
+			if seenPlte { return .Err("png: duplicate PLTE chunk") }
+			if seenIdat { return .Err("png: PLTE chunk must appear before IDAT") }
+			if colorType == PNG_COLOR_GRAY || colorType == PNG_COLOR_GRAY_ALPHA {
+				return .Err("png: PLTE chunk forbidden for grayscale PNG")
+			}
+			if chunkLen == 0 || chunkLen % 3 != 0 || chunkLen > 768 {
+				return .Err("png: invalid PLTE chunk length")
+			}
+			palette.AppendSlice(data[dataStart..payloadEnd])
+			seenPlte = true
+		} else if PngChunkIsType(data, pos + 4, b't', b'R', b'N', b'S') {
+			if seenTrns { return .Err("png: duplicate tRNS chunk") }
+			if seenIdat { return .Err("png: tRNS chunk must appear before IDAT") }
+			if colorType == PNG_COLOR_GRAY_ALPHA || colorType == PNG_COLOR_RGBA {
+				return .Err("png: tRNS chunk forbidden for alpha color types")
+			}
+			if colorType == PNG_COLOR_PALETTE {
+				if !seenPlte { return .Err("png: tRNS chunk must appear after PLTE") }
+				if chunkLen > palette.Len() / 3 {
+					return .Err("png: tRNS chunk exceeds palette entry count")
+				}
+			} else if colorType == PNG_COLOR_GRAY && chunkLen != 2 {
+				return .Err("png: invalid tRNS length for grayscale PNG")
+			} else if colorType == PNG_COLOR_RGB && chunkLen != 6 {
+				return .Err("png: invalid tRNS length for RGB PNG")
+			}
+			trns.AppendSlice(data[dataStart..payloadEnd])
+			seenTrns = true
+		} else if PngChunkIsType(data, pos + 4, b'I', b'D', b'A', b'T') {
+			if idatFinished { return .Err("png: IDAT chunks must be consecutive") }
+			seenIdat = true
+			if chunkLen > 0 {
+				idat.AppendSlice(data[dataStart..payloadEnd])
+			}
+		} else if PngChunkIsType(data, pos + 4, b'I', b'E', b'N', b'D') {
+			if chunkLen != 0 { return .Err("png: IEND chunk must be empty") }
+			seenIend = true
+		} else {
+			if seenIdat {
+				idatFinished = true
+			}
+			// Critical chunk check: bit 5 of first type byte is 0 for critical chunks.
+			if data[pos + 4] & 0x20u8 == 0u8 { return .Err("png: unknown critical chunk") }
+		}
+		pos = payloadEnd + 4
+	}
+	if !seenIend { return .Err("png: missing IEND chunk") }
+	if !seenIdat { return .Err("png: missing IDAT chunk") }
+	if colorType == PNG_COLOR_PALETTE && !seenPlte {
+		return .Err("png: missing PLTE chunk for palette PNG")
+	}
+
+	let rawScanlines = match gzip.ZlibDecompressWithLimit(idat, expectedRawLen) {
+		.Ok(buf) => buf
+		.Err(msg) => return .Err("png: invalid IDAT zlib stream: ${msg}")
+	}
+
+	let pixelCount = width * height
+	if colorType == PNG_COLOR_RGBA {
+		let rgba = List[U8].WithCapacity(pixelCount * 4)
+		match PngUnfilterInto(rawScanlines, rgba, width, height, 4) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(e)
+		}
+		return .Ok(Image{ width: width; height: height; pixels: rgba })
+	}
+
+	let src = List[U8].WithCapacity(pixelCount * bpp)
+	match PngUnfilterInto(rawScanlines, src, width, height, bpp) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
+	}
+	let rgba = List[U8].WithCapacity(pixelCount * 4)
+	let palCount = palette.Len() / 3
+	var p: I64 = 0
+	if colorType == PNG_COLOR_RGB {
+		for p < pixelCount {
+			let off = p * 3
+			let r = src[off]
+			let g = src[off + 1]
+			let b = src[off + 2]
+			var a = 255u8
+			if trns.Len() == 6 && trns[0] == 0u8 && trns[1] == r && trns[2] == 0u8 && trns[3] == g && trns[4] == 0u8 && trns[5] == b {
+				a = 0u8
+			}
+			rgba.Push(r)
+			rgba.Push(g)
+			rgba.Push(b)
+			rgba.Push(a)
+			p += 1
+		}
+	} else if colorType == PNG_COLOR_GRAY {
+		for p < pixelCount {
+			let v = src[p]
+			var a = 255u8
+			if trns.Len() == 2 && trns[0] == 0u8 && trns[1] == v {
+				a = 0u8
+			}
+			rgba.Push(v)
+			rgba.Push(v)
+			rgba.Push(v)
+			rgba.Push(a)
+			p += 1
+		}
+	} else if colorType == PNG_COLOR_GRAY_ALPHA {
+		for p < pixelCount {
+			let off = p * 2
+			let v = src[off]
+			let a = src[off + 1]
+			rgba.Push(v)
+			rgba.Push(v)
+			rgba.Push(v)
+			rgba.Push(a)
+			p += 1
+		}
+	} else if colorType == PNG_COLOR_PALETTE {
+		for p < pixelCount {
+			let idx = src[p] as I64
+			if idx >= palCount { return .Err("png: pixel palette index out of range") }
+			let pOff = idx * 3
+			let a = if idx < trns.Len() { trns[idx] } else { 255u8 }
+			rgba.Push(palette[pOff])
+			rgba.Push(palette[pOff + 1])
+			rgba.Push(palette[pOff + 2])
+			rgba.Push(a)
+			p += 1
+		}
+	}
+	.Ok(Image{ width: width; height: height; pixels: rgba })
+}

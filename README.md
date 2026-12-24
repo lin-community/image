@@ -1,19 +1,22 @@
 # image
 
-Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library for the [Lin](https://github.com/linlang-dev/lin) programming language.
+Pure-Lin PNG (ISO/IEC 15948 / RFC 2083), JPEG (ITU-T T.81 / JFIF), and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
-Zero external dependencies, zero FFI (`[pure]`), cross-target compatible (`native` & `wasm32-wasi`), and interoperable with reference `libwebp`, Apple ImageIO, and Go `image/jpeg`.
+Zero FFI (`[pure]`), pure-Lin dependency on [`lin-community/gzip`](https://github.com/lin-community/gzip) (`>=0.2.6`) for PNG DEFLATE/CRC-32, cross-target compatible (`native` & `wasm32-wasi`), and interoperable with reference `libwebp`, Apple ImageIO, and Go `image/jpeg`.
 
 ## Features
 
 - **RGBA8 Pixel Buffer & Transforms (`src/image.lin`)**:
-  - `Image` (`width`, `height`, `pixels: List[U8]` RGBA8), `Color` (`Rgb`, `Rgba`), `ImageFormat` (`Jpeg`, `Webp`, `Unknown`).
+  - `Image` (`width`, `height`, `pixels: List[U8]` RGBA8), `Color` (`Rgb`, `Rgba`), `ImageFormat` (`Png`, `Jpeg`, `Webp`, `Unknown`).
   - `DetectFormat(bytes)` magic-byte detection and unified `Decode(bytes)`.
   - `GetPixel`, `SetPixel`, `Crop`, `FlipHorizontal`, `FlipVertical`, `Blit`, `ResizeNearest`, `ResizeBilinear`, `ToGrayscale`, `RowStride`.
   - `Image.New` / `Image.Filled` clamp negative axes to zero (legacy behavior) and reject extreme dimensions or over-limit allocations with an inert `0x0` image instead of overflowing `width * height * 4`; the additive `Image.TryNew(width, height)` returns a diagnostic `Result`.
   - `Crop` validates non-negative coordinates with subtraction-based bounds checks, so extreme rectangles (for example `I64` max coordinates/widths) are rejected instead of overflowing `x + width` or `y + height`.
   - Precomputed coordinate/weight maps for nearest-neighbor and bilinear scaling (packed horizontal table reused across rows), row-span copies for crop/flip/blit, and overflow-safe in-place clipping blits (extreme offsets are no-ops).
   - `@NoGC` raw-pointer kernels for resize, flip, blit, grayscale, and color fill keep pixel loops free of GC safepoints and per-pixel bounds checks.
+- **PNG Codec (`src/png_encode.lin`, `src/png_decode.lin`, ISO/IEC 15948 / RFC 2083)**:
+  - **Decoder (`DecodePng`)**: Single-pass CRC-32 verified decoder supporting 8-bit non-interlaced color types 0 (grayscale), 2 (RGB), 3 (indexed palette), 4 (grayscale+alpha), and 6 (RGBA), with `PLTE`, `tRNS`, split consecutive `IDAT` chunks, ancillary chunk skipping, pre-allocation `MAX_IMAGE_DIMENSION` / `MAX_IMAGE_PIXELS` guards, and bounded `gzip.ZlibDecompressWithLimit` against zlib bombs.
+  - **Encoder (`EncodePng`)**: Encodes RGBA8 images with zero per-row temporary allocations and adaptive scanline filter selection (`None`/`Sub`/`Up`/`Average`/`Paeth`), compressed via `gzip.ZlibCompressLevel`.
 - **Baseline JPEG Codec (`src/jpeg.lin`, ITU-T T.81 / JFIF)**:
   - **Decoder (`DecodeJpeg`)**: Parses `SOI`, `APP0`–`APP15`, `COM`, `DQT` (8-bit & 16-bit), `SOF0` (1-component grayscale and 3-component YCbCr 4:4:4, 4:2:2, 4:2:0, and general baseline sampling), `DHT`, `DRI`, `SOS`, and `EOI` with `0xFF 0x00` byte-stuffing, restart markers `RST0`–`RST7`, 8-bit fast-lookup + canonical Huffman decoding, zigzag de-ordering, dequantization, exact fixed-point 8×8 2D IDCT with reused per-image scratch buffers, and BT.601 YCbCr-to-RGB conversion.
   - **Encoder (`EncodeJpeg(img, quality)`)**: Quality-scaled ITU-T T.81 quantization tables (`1..100`), RGB-to-YCbCr conversion, fixed-point 8×8 FDCT with reusable buffers, zigzag + DC differential + AC RLE canonical Huffman encoding with standard ITU-T T.81 tables and precomputed static `.rodata` Huffman encode tables, emitting JFIF `SOI`/`APP0`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI`.
@@ -29,6 +32,7 @@ Zero external dependencies, zero FFI (`[pure]`), cross-target compatible (`nativ
 
 This package is a **pure-Lin, zero-FFI** codec:
 
+- **PNG**: 8-bit non-interlaced color types 0/2/3/4/6 only. 1/2/4/16-bit depths, Adam7 interlacing, and unknown critical chunks are rejected with descriptive errors.
 - **JPEG**: Baseline DCT (`SOF0`) 8-bit, 1-component grayscale and 3-component YCbCr only. Progressive (`SOF2`), arithmetic coding, 12-bit precision, and CMYK/4-component streams are intentionally rejected with descriptive errors. For broader JPEG coverage use an FFI JPEG library package.
 - **WebP**: Lossless `VP8L` only (including `VP8X`, alpha, palette, predictor, color transforms, meta-prefix). Lossy `VP8 `, animated `ANIM`/`ANMF`, and reserved `VP8X` feature flags are rejected with descriptive errors. For lossy/animated WebP use an FFI WebP library package.
 - Both decoders enforce `MAX_IMAGE_DIMENSION` (16384) and `MAX_IMAGE_PIXELS` (64 MP) guards and return diagnostic strings instead of panicking on malformed/truncated input. VP8L Predictor transform edge columns follow RFC 9649 top-right clamping (`topRight = top` at the right edge).
@@ -39,7 +43,7 @@ Add `image` to your `lin.toml`:
 
 ```toml
 [dependencies]
-image = { pkg = "lin-community/image", version = "0.1.0" }
+image = { pkg = "lin-community/image", version = "0.2.2" }
 ```
 
 ```bash
@@ -73,7 +77,14 @@ pub fun Main() -> I64 {
 		}
 	}
 
-	// 3. Encode as JPEG or Lossless WebP and decode via unified Decode()
+	// 3. Encode as PNG, JPEG, or Lossless WebP and decode via unified Decode()
+	let pngBytes = match image.EncodePng(resized) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println(e)
+			return 1
+		}
+	}
 	let webpBytes = match image.EncodeWebpLossless(resized) {
 		.Ok(b) => b
 		.Err(e) => {
@@ -89,8 +100,8 @@ pub fun Main() -> I64 {
 		}
 	}
 
-	match image.Decode(webpBytes) {
-		.Ok(decoded) => Println("Decoded ${image.DetectFormat(webpBytes).Name()}: ${decoded.width}x${decoded.height} (JPEG=${jpgBytes.Len()}B, WebP=${webpBytes.Len()}B)")
+	match image.Decode(pngBytes) {
+		.Ok(decoded) => Println("Decoded ${image.DetectFormat(pngBytes).Name()}: ${decoded.width}x${decoded.height} (PNG=${pngBytes.Len()}B, JPEG=${jpgBytes.Len()}B, WebP=${webpBytes.Len()}B)")
 		.Err(e) => {
 			Println(e)
 			return 1
@@ -106,7 +117,7 @@ pub fun Main() -> I64 {
 lin bench . --samples 5 --format table
 ```
 
-Benchmark cases cover bilinear/nearest resizing, crop+flip+grayscale, blit, baseline JPEG encode/decode (128×96), and lossless WebP encode/decode (64×48) in `src/image_bench_test.lin`.
+Benchmark cases cover bilinear/nearest resizing, crop+flip+grayscale, blit, baseline JPEG encode/decode (128×96), lossless WebP encode/decode (64×48), and PNG encode/decode (64×48) in `src/image_bench_test.lin`.
 
 ## Development
 

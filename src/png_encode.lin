@@ -1,0 +1,285 @@
+//! Pure-Lin single-pass PNG encoder (ISO/IEC 15948 / RFC 2083).
+//!
+//! Uses `gzip` (`ZlibCompressLevel`, `Crc32Range`) with zero temporary per-row
+//! allocations and adaptive filter selection (`None`/`Sub`/`Up`/`Average`/`Paeth`).
+
+import gzip
+
+const PNG_SIG_0: U8 = 0x89u8
+const PNG_SIG_1: U8 = 0x50u8
+const PNG_SIG_2: U8 = 0x4Eu8
+const PNG_SIG_3: U8 = 0x47u8
+const PNG_SIG_4: U8 = 0x0Du8
+const PNG_SIG_5: U8 = 0x0Au8
+const PNG_SIG_6: U8 = 0x1Au8
+const PNG_SIG_7: U8 = 0x0Au8
+
+const PNG_COLOR_GRAY: U8 = 0u8
+const PNG_COLOR_RGB: U8 = 2u8
+const PNG_COLOR_PALETTE: U8 = 3u8
+const PNG_COLOR_GRAY_ALPHA: U8 = 4u8
+const PNG_COLOR_RGBA: U8 = 6u8
+
+const PNG_I64_MAX: I64 = 9223372036854775807
+
+@NoGC
+fun PngPaeth(a: I64, b: I64, c: I64) -> I64 {
+	let p = a + b - c
+	var pa = p - a
+	if pa < 0 {
+		pa = -pa
+	}
+	var pb = p - b
+	if pb < 0 {
+		pb = -pb
+	}
+	var pc = p - c
+	if pc < 0 {
+		pc = -pc
+	}
+	if pa <= pb && pa <= pc { return a }
+	if pb <= pc { return b }
+	c
+}
+
+@NoGC
+fun PngAbsFiltered(v: I64) -> I64 {
+	if v <= 127 {
+		v
+	} else {
+		256 - v
+	}
+}
+
+fun PngWriteU32BE(out: List[U8], v: U32) {
+	out.Push((v >> 24u32 & 0xFFu32) as U8)
+	out.Push((v >> 16u32 & 0xFFu32) as U8)
+	out.Push((v >> 8u32 & 0xFFu32) as U8)
+	out.Push((v & 0xFFu32) as U8)
+}
+
+fun PngReadU32BE(data: List[U8], off: I64) -> U32 {
+	data[off] as U32 << 24u32 | data[off + 1] as U32 << 16u32 | data[off + 2] as U32 << 8u32 | data[off + 3] as U32
+}
+
+fun PngReadU32BEI64(data: List[U8], off: I64) -> I64 {
+	data[off] as I64 << 24 | data[off + 1] as I64 << 16 | data[off + 2] as I64 << 8 | data[off + 3] as I64
+}
+
+fun PngChunkIsType(data: List[U8], off: I64, c0: U8, c1: U8, c2: U8, c3: U8) -> Bool {
+	data[off] == c0 && data[off + 1] == c1 && data[off + 2] == c2 && data[off + 3] == c3
+}
+
+fun PngWriteChunk(out: List[U8], c0: U8, c1: U8, c2: U8, c3: U8, payload: Slice[U8]) {
+	PngWriteU32BE(out, payload.Len() as U32)
+	let typeStart = out.Len()
+	out.Push(c0)
+	out.Push(c1)
+	out.Push(c2)
+	out.Push(c3)
+	if payload.Len() > 0 {
+		out.AppendSlice(payload)
+	}
+	let crc = gzip.Crc32Range(out, typeStart, typeStart + 4 + payload.Len())
+	PngWriteU32BE(out, crc)
+}
+
+/// Encodes an RGBA8 `Image` into an 8-bit RGBA PNG byte stream.
+///
+/// Uses adaptive scanline filter selection (`None`/`Sub`/`Up`/`Average`/`Paeth`)
+/// directly over `img.pixels` with zero per-row temporary allocations.
+pub fun EncodePng(img: Image) -> Result[List[U8], String] {
+	match ValidateEncodeImage(img) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
+	}
+	let bpp: I64 = 4
+	let rowBytes = img.width * bpp
+	let filteredLen = img.height * (1 + rowBytes)
+	let filtered = List[U8].WithCapacity(filteredLen)
+	let pixels = img.pixels
+
+	var y: I64 = 0
+	for y < img.height {
+		let rowOff = y * rowBytes
+		let hasPrev = y > 0
+		let prevOff = (y - 1) * rowBytes
+
+		// Zero-allocation filter selection: score all 5 filters without temp buffers.
+		var sNone: I64 = 0
+		var sSub: I64 = 0
+		var sUp: I64 = 0
+		var sAvg: I64 = 0
+		var sPaeth: I64 = 0
+		var i: I64 = 0
+		if hasPrev {
+			for i < bpp {
+				let x = pixels[rowOff + i] as I64
+				let b = pixels[prevOff + i] as I64
+				sNone += PngAbsFiltered(x)
+				sSub += PngAbsFiltered(x)
+				sUp += PngAbsFiltered(x - b & 0xFF)
+				sAvg += PngAbsFiltered(x - (b >> 1) & 0xFF)
+				sPaeth += PngAbsFiltered(x - b & 0xFF)
+				i += 1
+			}
+			for i < rowBytes {
+				let x = pixels[rowOff + i] as I64
+				let a = pixels[rowOff + i - bpp] as I64
+				let b = pixels[prevOff + i] as I64
+				let c = pixels[prevOff + i - bpp] as I64
+				sNone += PngAbsFiltered(x)
+				sSub += PngAbsFiltered(x - a & 0xFF)
+				sUp += PngAbsFiltered(x - b & 0xFF)
+				sAvg += PngAbsFiltered(x - (a + b >> 1) & 0xFF)
+				sPaeth += PngAbsFiltered(x - PngPaeth(a, b, c) & 0xFF)
+				i += 1
+			}
+		} else {
+			for i < bpp {
+				let x = pixels[rowOff + i] as I64
+				sNone += PngAbsFiltered(x)
+				i += 1
+			}
+			sSub = sNone
+			sUp = sNone
+			sAvg = sNone
+			sPaeth = sNone
+			for i < rowBytes {
+				let x = pixels[rowOff + i] as I64
+				let a = pixels[rowOff + i - bpp] as I64
+				let s = PngAbsFiltered(x - a & 0xFF)
+				sNone += PngAbsFiltered(x)
+				sSub += s
+				sUp += PngAbsFiltered(x)
+				sAvg += PngAbsFiltered(x - (a >> 1) & 0xFF)
+				sPaeth += s
+				i += 1
+			}
+		}
+
+		var bestFilter: U8 = 0u8
+		var bestScore = sNone
+		if sSub < bestScore {
+			bestScore = sSub
+			bestFilter = 1u8
+		}
+		if sUp < bestScore {
+			bestScore = sUp
+			bestFilter = 2u8
+		}
+		if sAvg < bestScore {
+			bestScore = sAvg
+			bestFilter = 3u8
+		}
+		if sPaeth < bestScore {
+			bestFilter = 4u8
+		}
+
+		filtered.Push(bestFilter)
+		if bestFilter == 0u8 {
+			filtered.AppendSlice(pixels[rowOff..rowOff + rowBytes])
+		} else if bestFilter == 1u8 {
+			filtered.AppendSlice(pixels[rowOff..rowOff + bpp])
+			i = bpp
+			for i < rowBytes {
+				let x = pixels[rowOff + i] as I64
+				let a = pixels[rowOff + i - bpp] as I64
+				filtered.Push((x - a & 0xFF) as U8)
+				i += 1
+			}
+		} else if bestFilter == 2u8 {
+			if hasPrev {
+				i = 0
+				for i < rowBytes {
+					let x = pixels[rowOff + i] as I64
+					let b = pixels[prevOff + i] as I64
+					filtered.Push((x - b & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				filtered.AppendSlice(pixels[rowOff..rowOff + rowBytes])
+			}
+		} else if bestFilter == 3u8 {
+			i = 0
+			if hasPrev {
+				for i < bpp {
+					let x = pixels[rowOff + i] as I64
+					let b = pixels[prevOff + i] as I64
+					filtered.Push((x - (b >> 1) & 0xFF) as U8)
+					i += 1
+				}
+				for i < rowBytes {
+					let x = pixels[rowOff + i] as I64
+					let a = pixels[rowOff + i - bpp] as I64
+					let b = pixels[prevOff + i] as I64
+					filtered.Push((x - (a + b >> 1) & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				filtered.AppendSlice(pixels[rowOff..rowOff + bpp])
+				i = bpp
+				for i < rowBytes {
+					let x = pixels[rowOff + i] as I64
+					let a = pixels[rowOff + i - bpp] as I64
+					filtered.Push((x - (a >> 1) & 0xFF) as U8)
+					i += 1
+				}
+			}
+		} else {
+			i = 0
+			if hasPrev {
+				for i < bpp {
+					let x = pixels[rowOff + i] as I64
+					let b = pixels[prevOff + i] as I64
+					filtered.Push((x - b & 0xFF) as U8)
+					i += 1
+				}
+				for i < rowBytes {
+					let x = pixels[rowOff + i] as I64
+					let a = pixels[rowOff + i - bpp] as I64
+					let b = pixels[prevOff + i] as I64
+					let c = pixels[prevOff + i - bpp] as I64
+					filtered.Push((x - PngPaeth(a, b, c) & 0xFF) as U8)
+					i += 1
+				}
+			} else {
+				filtered.AppendSlice(pixels[rowOff..rowOff + bpp])
+				i = bpp
+				for i < rowBytes {
+					let x = pixels[rowOff + i] as I64
+					let a = pixels[rowOff + i - bpp] as I64
+					filtered.Push((x - a & 0xFF) as U8)
+					i += 1
+				}
+			}
+		}
+		y += 1
+	}
+
+	let compressed = gzip.ZlibCompressLevel(filtered, 6)
+	let totalCap = 8 + 25 + 12 + compressed.Len() + 12
+	let out = List[U8].WithCapacity(totalCap)
+	out.Push(PNG_SIG_0)
+	out.Push(PNG_SIG_1)
+	out.Push(PNG_SIG_2)
+	out.Push(PNG_SIG_3)
+	out.Push(PNG_SIG_4)
+	out.Push(PNG_SIG_5)
+	out.Push(PNG_SIG_6)
+	out.Push(PNG_SIG_7)
+
+	let ihdr = List[U8].WithCapacity(13)
+	PngWriteU32BE(ihdr, img.width as U32)
+	PngWriteU32BE(ihdr, img.height as U32)
+	ihdr.Push(8u8)
+	ihdr.Push(PNG_COLOR_RGBA)
+	ihdr.Push(0u8)
+	ihdr.Push(0u8)
+	ihdr.Push(0u8)
+	PngWriteChunk(out, b'I', b'H', b'D', b'R', ihdr.AsSlice())
+	PngWriteChunk(out, b'I', b'D', b'A', b'T', compressed.AsSlice())
+	let empty: List[U8] = []
+	PngWriteChunk(out, b'I', b'E', b'N', b'D', empty.AsSlice())
+	.Ok(out)
+}

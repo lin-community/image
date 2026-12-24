@@ -1,0 +1,354 @@
+@file:When(BuildTarget.IS_TEST)
+
+import gzip
+import std.testing
+
+fun TestBuildPngHeader(width: I64, height: I64, bitDepth: U8, colorType: U8, comp: U8, filt: U8, interlace: U8) -> List[U8] {
+	let out: List[U8] = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+	let ihdr: List[U8] = []
+	PngWriteU32BE(ihdr, width as U32)
+	PngWriteU32BE(ihdr, height as U32)
+	ihdr.Push(bitDepth)
+	ihdr.Push(colorType)
+	ihdr.Push(comp)
+	ihdr.Push(filt)
+	ihdr.Push(interlace)
+	PngWriteChunk(out, b'I', b'H', b'D', b'R', ihdr.AsSlice())
+	out
+}
+
+fun TestBuildPngWithRaw(width: I64, height: I64, colorType: U8, rawScanlines: List[U8], plte: List[U8], trns: List[U8]) -> List[U8] {
+	let out = TestBuildPngHeader(width, height, 8u8, colorType, 0u8, 0u8, 0u8)
+	if plte.Len() > 0 {
+		PngWriteChunk(out, b'P', b'L', b'T', b'E', plte.AsSlice())
+	}
+	if trns.Len() > 0 {
+		PngWriteChunk(out, b't', b'R', b'N', b'S', trns.AsSlice())
+	}
+	let z = gzip.ZlibCompressLevel(rawScanlines, 6)
+	PngWriteChunk(out, b'I', b'D', b'A', b'T', z.AsSlice())
+	let empty: List[U8] = []
+	PngWriteChunk(out, b'I', b'E', b'N', b'D', empty.AsSlice())
+	out
+}
+
+fun TestGradientRgba(w: I64, h: I64) -> Image {
+	let img = Image.New(w, h)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			let r = (x * 13 + y * 5 & 0xFF) as U8
+			let g = (y * 17 + x * 3 & 0xFF) as U8
+			let b = ((x ^ y) * 11 & 0xFF) as U8
+			let a = if (x + y) % 5 == 0 { 128u8 } else { 255u8 }
+			img.SetPixel(x, y, Color.Rgba(r, g, b, a))
+			x += 1
+		}
+		y += 1
+	}
+	img
+}
+
+fun AssertPngImagesEqual(t: ^testing.Test, a: Image, b: Image) {
+	t.Equal(a.width, b.width)
+	t.Equal(a.height, b.height)
+	t.Equal(a.pixels.Len(), b.pixels.Len())
+	var i: I64 = 0
+	for i < a.pixels.Len() {
+		if a.pixels[i] != b.pixels[i] {
+			t.Fail("pixel byte mismatch at ${i}: got ${a.pixels[i]}, expected ${b.pixels[i]}")
+			return
+		}
+		i += 1
+	}
+}
+
+fun AssertPngErr[T](t: ^testing.Test, res: Result[T, String], label: String) {
+	match res {
+		.Ok(_) => t.Fail("expected error for ${label}, got Ok")
+		.Err(_) => t.Assert(true)
+	}
+}
+
+@Test
+fun TestPngRoundTripSizesAndDispatch(t: ^testing.Test) {
+	// 1x1 semi-transparent
+	let img1 = Image.New(1, 1)
+	img1.SetPixel(0, 0, Color.Rgba(42u8, 128u8, 250u8, 200u8))
+	match EncodePng(img1) {
+		.Ok(bytes) => {
+			t.Equal(DetectFormat(bytes).Name(), "PNG")
+			t.Equal(DetectFormat(bytes).ToString(), "PNG")
+			match Decode(bytes) {
+				.Ok(dec) => AssertPngImagesEqual(t, img1, dec)
+				.Err(e) => t.Fail("Decode 1x1 PNG failed: ${e}")
+			}
+		}
+		.Err(e) => t.Fail("EncodePng 1x1 failed: ${e}")
+	}
+
+	// 3x5 odd dimensions
+	let imgOdd = TestGradientRgba(3, 5)
+	match EncodePng(imgOdd) {
+		.Ok(bytes) => {
+			match DecodePng(bytes) {
+				.Ok(dec) => AssertPngImagesEqual(t, imgOdd, dec)
+				.Err(e) => t.Fail("DecodePng 3x5 failed: ${e}")
+			}
+		}
+		.Err(e) => t.Fail("EncodePng 3x5 failed: ${e}")
+	}
+
+	// 64x64 pattern/gradient
+	let img64 = TestGradientRgba(64, 64)
+	match EncodePng(img64) {
+		.Ok(bytes) => {
+			t.Assert(bytes.Len() > 33)
+			match DecodePng(bytes) {
+				.Ok(dec) => AssertPngImagesEqual(t, img64, dec)
+				.Err(e) => t.Fail("DecodePng 64x64 failed: ${e}")
+			}
+		}
+		.Err(e) => t.Fail("EncodePng 64x64 failed: ${e}")
+	}
+}
+
+@Test
+fun TestPngAllFilterTypes(t: ^testing.Test) {
+	// 2x5 RGBA image where each row uses a different filter type (0..4).
+	let expected = Image.New(2, 5)
+	expected.SetPixel(0, 0, Color.Rgba(10u8, 20u8, 30u8, 255u8))
+	expected.SetPixel(1, 0, Color.Rgba(20u8, 40u8, 60u8, 255u8))
+	expected.SetPixel(0, 1, Color.Rgba(15u8, 25u8, 35u8, 200u8))
+	expected.SetPixel(1, 1, Color.Rgba(30u8, 50u8, 70u8, 220u8))
+	expected.SetPixel(0, 2, Color.Rgba(25u8, 35u8, 45u8, 180u8))
+	expected.SetPixel(1, 2, Color.Rgba(40u8, 60u8, 80u8, 240u8))
+	expected.SetPixel(0, 3, Color.Rgba(50u8, 70u8, 90u8, 255u8))
+	expected.SetPixel(1, 3, Color.Rgba(80u8, 100u8, 120u8, 250u8))
+	expected.SetPixel(0, 4, Color.Rgba(90u8, 110u8, 130u8, 190u8))
+	expected.SetPixel(1, 4, Color.Rgba(100u8, 120u8, 140u8, 210u8))
+
+	let rowBytes: I64 = 8
+	let bpp: I64 = 4
+	let raw: List[U8] = []
+	var y: I64 = 0
+	for y < 5 {
+		let ft = y as U8
+		raw.Push(ft)
+		var x: I64 = 0
+		for x < rowBytes {
+			let cur = expected.pixels[y * rowBytes + x] as I64
+			let a = if x >= bpp { expected.pixels[y * rowBytes + x - bpp] as I64 } else { 0 }
+			let b = if y > 0 { expected.pixels[(y - 1) * rowBytes + x] as I64 } else { 0 }
+			let c = if y > 0 && x >= bpp { expected.pixels[(y - 1) * rowBytes + x - bpp] as I64 } else { 0 }
+			let pred = if y == 0 {
+				0
+			} else if y == 1 {
+				a
+			} else if y == 2 {
+				b
+			} else if y == 3 {
+				a + b >> 1
+			} else {
+				PngPaeth(a, b, c)
+			}
+			raw.Push((cur - pred & 0xFF) as U8)
+			x += 1
+		}
+		y += 1
+	}
+
+	let png = TestBuildPngWithRaw(2, 5, 6u8, raw, [], [])
+	match DecodePng(png) {
+		.Ok(dec) => AssertPngImagesEqual(t, expected, dec)
+		.Err(e) => t.Fail("DecodePng all filters failed: ${e}")
+	}
+}
+
+@Test
+fun TestPngColorTypesGrayRgbPaletteAndSplitIdat(t: ^testing.Test) {
+	// Color type 0: grayscale 2x1 with tRNS (value 100 becomes transparent)
+	let rawGray: List[U8] = [0u8, 50u8, 100u8]
+	let trnsGray: List[U8] = [0u8, 100u8]
+	let pngGray = TestBuildPngWithRaw(2, 1, 0u8, rawGray, [], trnsGray)
+	match DecodePng(pngGray) {
+		.Ok(img) => {
+			t.Equal(img.width, 2)
+			t.Equal(img.height, 1)
+			t.Assert(img.GetPixel(0, 0) == .Some(Color.Rgba(50u8, 50u8, 50u8, 255u8)))
+			t.Assert(img.GetPixel(1, 0) == .Some(Color.Rgba(100u8, 100u8, 100u8, 0u8)))
+		}
+		.Err(e) => t.Fail("DecodePng grayscale failed: ${e}")
+	}
+
+	// Color type 2: RGB 2x1 with tRNS
+	let rawRgb: List[U8] = [0u8, 10u8, 20u8, 30u8, 200u8, 150u8, 100u8]
+	let trnsRgb: List[U8] = [0u8, 200u8, 0u8, 150u8, 0u8, 100u8]
+	let pngRgb = TestBuildPngWithRaw(2, 1, 2u8, rawRgb, [], trnsRgb)
+	match DecodePng(pngRgb) {
+		.Ok(img) => {
+			t.Assert(img.GetPixel(0, 0) == .Some(Color.Rgba(10u8, 20u8, 30u8, 255u8)))
+			t.Assert(img.GetPixel(1, 0) == .Some(Color.Rgba(200u8, 150u8, 100u8, 0u8)))
+		}
+		.Err(e) => t.Fail("DecodePng RGB failed: ${e}")
+	}
+
+	// Color type 3: Palette 2x1 with tRNS
+	let plte: List[U8] = [255u8, 0u8, 0u8, 0u8, 255u8, 0u8]
+	let trnsPal: List[U8] = [128u8]
+	let rawPal: List[U8] = [0u8, 0u8, 1u8]
+	let pngPal = TestBuildPngWithRaw(2, 1, 3u8, rawPal, plte, trnsPal)
+	match DecodePng(pngPal) {
+		.Ok(img) => {
+			t.Assert(img.GetPixel(0, 0) == .Some(Color.Rgba(255u8, 0u8, 0u8, 128u8)))
+			t.Assert(img.GetPixel(1, 0) == .Some(Color.Rgba(0u8, 255u8, 0u8, 255u8)))
+		}
+		.Err(e) => t.Fail("DecodePng palette failed: ${e}")
+	}
+
+	// Color type 4: Grayscale + Alpha 2x1
+	let rawGA: List[U8] = [0u8, 80u8, 200u8, 160u8, 50u8]
+	let pngGA = TestBuildPngWithRaw(2, 1, 4u8, rawGA, [], [])
+	match DecodePng(pngGA) {
+		.Ok(img) => {
+			t.Assert(img.GetPixel(0, 0) == .Some(Color.Rgba(80u8, 80u8, 80u8, 200u8)))
+			t.Assert(img.GetPixel(1, 0) == .Some(Color.Rgba(160u8, 160u8, 160u8, 50u8)))
+		}
+		.Err(e) => t.Fail("DecodePng gray+alpha failed: ${e}")
+	}
+
+	// Split IDAT + ancillary tEXt chunk
+	let multi = TestBuildPngHeader(2, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	let note: List[U8] = [b'k', 0u8, b'v']
+	PngWriteChunk(multi, b't', b'E', b'X', b't', note.AsSlice())
+	let rawRgba: List[U8] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+	let z = gzip.ZlibCompressLevel(rawRgba, 6)
+	let mid = z.Len() / 2
+	PngWriteChunk(multi, b'I', b'D', b'A', b'T', z[0..mid])
+	PngWriteChunk(multi, b'I', b'D', b'A', b'T', z[mid..z.Len()])
+	let empty: List[U8] = []
+	PngWriteChunk(multi, b'I', b'E', b'N', b'D', empty.AsSlice())
+	match DecodePng(multi) {
+		.Ok(img) => {
+			t.Assert(img.GetPixel(0, 0) == .Some(Color.Rgba(1u8, 2u8, 3u8, 4u8)))
+			t.Assert(img.GetPixel(1, 0) == .Some(Color.Rgba(5u8, 6u8, 7u8, 8u8)))
+		}
+		.Err(e) => t.Fail("DecodePng split IDAT failed: ${e}")
+	}
+}
+
+@Test
+fun TestPngAdversarialAndBombs(t: ^testing.Test) {
+	let empty: List[U8] = []
+	AssertPngErr(t, DecodePng(empty), "empty input")
+	AssertPngErr(t, DecodePng([0x89u8, 0x50u8, 0x4Eu8, 0x47u8]), "truncated header")
+
+	// Bad signature
+	let validImg = Image.Filled(2, 2, Color.Rgba(10u8, 20u8, 30u8, 255u8))
+	let validPng = match EncodePng(validImg) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodePng setup failed: ${e}")
+			return
+		}
+	}
+	let badSig: List[U8] = []
+	badSig.AppendSlice(validPng.AsSlice())
+	badSig[0] = 0x00u8
+	AssertPngErr(t, DecodePng(badSig), "bad signature")
+
+	// Bad IHDR CRC
+	let badIhdrCrc: List[U8] = []
+	badIhdrCrc.AppendSlice(validPng.AsSlice())
+	badIhdrCrc[29] = badIhdrCrc[29] ^ 0xFFu8
+	AssertPngErr(t, DecodePng(badIhdrCrc), "bad IHDR CRC")
+
+	// Oversized dimensions / pixel cap rejected before allocation
+	let hugeW = TestBuildPngHeader(MAX_IMAGE_DIMENSION + 1, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(hugeW, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(hugeW), "oversized width")
+
+	let hugePixels = TestBuildPngHeader(10000, 10000, 8u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(hugePixels, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(hugePixels), "oversized pixel count")
+
+	let zeroDim = TestBuildPngHeader(0, 4, 8u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(zeroDim, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(zeroDim), "zero width")
+
+	// Unsupported bit depth, color type, interlaced
+	let badDepth = TestBuildPngHeader(1, 1, 16u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(badDepth, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(badDepth), "16-bit depth")
+
+	let badColor = TestBuildPngHeader(1, 1, 8u8, 5u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(badColor, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(badColor), "invalid color type 5")
+
+	let interlaced = TestBuildPngHeader(1, 1, 8u8, 6u8, 0u8, 0u8, 1u8)
+	PngWriteChunk(interlaced, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(interlaced), "interlaced PNG")
+
+	// Bad IDAT CRC (flip last byte of IDAT payload)
+	let badIdatCrc: List[U8] = []
+	badIdatCrc.AppendSlice(validPng.AsSlice())
+	let crcPos = badIdatCrc.Len() - 13
+	badIdatCrc[crcPos] = badIdatCrc[crcPos] ^ 0xFFu8
+	AssertPngErr(t, DecodePng(badIdatCrc), "bad IDAT CRC")
+
+	// Missing IEND
+	let noIend = TestBuildPngHeader(1, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	let raw1: List[U8] = [0u8, 1u8, 2u8, 3u8, 4u8]
+	let z1 = gzip.ZlibCompressLevel(raw1, 6)
+	PngWriteChunk(noIend, b'I', b'D', b'A', b'T', z1.AsSlice())
+	AssertPngErr(t, DecodePng(noIend), "missing IEND")
+
+	// Unknown critical chunk
+	let unkCrit = TestBuildPngHeader(1, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(unkCrit, b'A', b'B', b'C', b'D', empty.AsSlice())
+	PngWriteChunk(unkCrit, b'I', b'D', b'A', b'T', z1.AsSlice())
+	PngWriteChunk(unkCrit, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(unkCrit), "unknown critical chunk")
+
+	// Non-consecutive IDAT
+	let nonConsec = TestBuildPngHeader(1, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	PngWriteChunk(nonConsec, b'I', b'D', b'A', b'T', z1.AsSlice())
+	let note: List[U8] = [b'a', 0u8, b'b']
+	PngWriteChunk(nonConsec, b't', b'E', b'X', b't', note.AsSlice())
+	PngWriteChunk(nonConsec, b'I', b'D', b'A', b'T', z1.AsSlice())
+	PngWriteChunk(nonConsec, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(nonConsec), "non-consecutive IDAT")
+
+	// Palette index out of range
+	let plte: List[U8] = [0u8, 0u8, 0u8]
+	let rawBadIdx: List[U8] = [0u8, 5u8]
+	let badIdxPng = TestBuildPngWithRaw(1, 1, 3u8, rawBadIdx, plte, [])
+	AssertPngErr(t, DecodePng(badIdxPng), "palette index out of range")
+
+	// Unknown filter type (5)
+	let badFilterRaw: List[U8] = [5u8, 0u8, 0u8, 0u8, 0u8]
+	let badFilterPng = TestBuildPngWithRaw(1, 1, 6u8, badFilterRaw, [], [])
+	AssertPngErr(t, DecodePng(badFilterPng), "unknown filter type")
+
+	// Zlib bomb: valid 1x1 IHDR (expectedRawLen = 5 bytes), IDAT inflates to 65536 bytes
+	let bombPayload = List[U8].WithCapacity(65536)
+	var bi: I64 = 0
+	for bi < 65536 {
+		bombPayload.Push(0u8)
+		bi += 1
+	}
+	let bombPng = TestBuildPngWithRaw(1, 1, 6u8, bombPayload, [], [])
+	AssertPngErr(t, DecodePng(bombPng), "zlib bomb")
+
+	// Corrupt zlib payload
+	let badZlib = TestBuildPngHeader(1, 1, 8u8, 6u8, 0u8, 0u8, 0u8)
+	let garbage: List[U8] = [0x78u8, 0x9Cu8, 0xFFu8, 0xFFu8, 0x00u8]
+	PngWriteChunk(badZlib, b'I', b'D', b'A', b'T', garbage.AsSlice())
+	PngWriteChunk(badZlib, b'I', b'E', b'N', b'D', empty.AsSlice())
+	AssertPngErr(t, DecodePng(badZlib), "corrupt zlib stream")
+
+	// EncodePng invalid buffers
+	AssertPngErr(t, EncodePng(Image{ width: 0; height: 0; pixels: [] }), "EncodePng empty image")
+	AssertPngErr(t, EncodePng(Image{ width: 2; height: 2; pixels: [0u8] }), "EncodePng mismatched buffer")
+}

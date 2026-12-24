@@ -1,19 +1,22 @@
 # image
 
-面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin JPEG（ITU-T T.81 / JFIF）与 WebP 无损（VP8L / RFC 9649）图像编解码器及 RGBA8 像素缓冲操作库。
+面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin PNG（ISO/IEC 15948 / RFC 2083）、JPEG（ITU-T T.81 / JFIF）与 WebP 无损（VP8L / RFC 9649）图像编解码器及 RGBA8 像素缓冲操作库。
 
-零外部依赖、零 FFI（`[pure]`），兼容多目标（`native` 与 `wasm32-wasi`），并可与参考实现 `libwebp`、Apple ImageIO 及 Go `image/jpeg` 互操作。
+零 FFI（`[pure]`），仅依赖纯 Lin 包 [`lin-community/gzip`](https://github.com/lin-community/gzip)（`>=0.2.6`）用于 PNG 的 DEFLATE/CRC-32，兼容多目标（`native` 与 `wasm32-wasi`），并可与参考实现 `libwebp`、Apple ImageIO 及 Go `image/jpeg` 互操作。
 
 ## 功能特性
 
 - **RGBA8 像素缓冲与变换（`src/image.lin`）**：
-  - `Image`（`width`、`height`、`pixels: List[U8]` RGBA8）、`Color`（`Rgb`、`Rgba`）、`ImageFormat`（`Jpeg`、`Webp`、`Unknown`）。
+  - `Image`（`width`、`height`、`pixels: List[U8]` RGBA8）、`Color`（`Rgb`、`Rgba`）、`ImageFormat`（`Png`、`Jpeg`、`Webp`、`Unknown`）。
   - `DetectFormat(bytes)` 魔数检测与统一入口 `Decode(bytes)`。
   - `GetPixel`、`SetPixel`、`Crop`、`FlipHorizontal`、`FlipVertical`、`Blit`、`ResizeNearest`、`ResizeBilinear`、`ToGrayscale`、`RowStride`。
   - `Image.New` / `Image.Filled` 会将负数维度钳制为零（保留既有行为），并在极端尺寸或超限分配时返回惰性 `0x0` 图像，避免 `width * height * 4` 溢出；新增的 `Image.TryNew(width, height)` 返回带诊断信息的 `Result`。
   - `Crop` 使用基于减法的边界检查校验非负坐标，避免极端矩形（如 `I64` 最大坐标/宽度）导致 `x + width` 或 `y + height` 溢出。
   - 最近邻与双线性缩放使用预计算坐标/权重表（行间复用压缩水平表），裁剪/翻转/位块传输使用行跨度拷贝，原地裁剪位块传输溢出安全（极端偏移视为无操作）。
   - 缩放、翻转、位块传输、灰度化与纯色填充的 `@NoGC` 裸指针内核使像素循环远离 GC 安全点与逐像素边界检查。
+- **PNG 编解码器（`src/png_encode.lin`、`src/png_decode.lin`，ISO/IEC 15948 / RFC 2083）**：
+  - **解码器（`DecodePng`）**：单遍 CRC-32 校验解码器，支持 8 位非隔行颜色类型 0（灰度）、2（RGB）、3（索引调色板）、4（灰度+Alpha）与 6（RGBA），支持 `PLTE`、`tRNS`、连续分片 `IDAT` 及辅助块跳过；分配前强制校验 `MAX_IMAGE_DIMENSION` / `MAX_IMAGE_PIXELS`，并通过有界的 `gzip.ZlibDecompressWithLimit` 防御 zlib 炸弹。
+  - **编码器（`EncodePng`）**：零逐行临时分配，带自适应扫描行滤波选择（`None`/`Sub`/`Up`/`Average`/`Paeth`），经 `gzip.ZlibCompressLevel` 输出 8 位 RGBA PNG。
 - **基线 JPEG 编解码器（`src/jpeg.lin`，ITU-T T.81 / JFIF）**：
   - **解码器（`DecodeJpeg`）**：解析 `SOI`、`APP0`–`APP15`、`COM`、`DQT`（8 位与 16 位）、`SOF0`（单分量灰度与三分量 YCbCr 4:4:4、4:2:2、4:2:0 及通用基线采样）、`DHT`、`DRI`、`SOS` 与 `EOI`，支持 `0xFF 0x00` 字节填充、重启标记 `RST0`–`RST7`、8 位快速查表 + 规范哈夫曼解码、Zigzag 反重排、反量化、复用每图暂存缓冲的精确 8×8 二维定点 IDCT 以及 BT.601 YCbCr 转 RGB。
   - **编码器（`EncodeJpeg(img, quality)`）**：按质量缩放的 ITU-T T.81 量化表（`1..100`）、RGB 转 YCbCr、复用缓冲的定点 8×8 FDCT、Zigzag + DC 差分 + AC RLE 规范哈夫曼编码（采用标准 ITU-T T.81 码表与预计算静态 `.rodata` 编码表），输出 JFIF `SOI`/`APP0`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI`。
@@ -29,6 +32,7 @@
 
 本包是**纯 Lin、零 FFI** 编解码器：
 
+- **PNG**：仅支持 8 位非隔行颜色类型 0/2/3/4/6。1/2/4/16 位深度、Adam7 隔行与未知关键块会被拒绝并返回描述性错误。
 - **JPEG**：仅支持基线 DCT（`SOF0`）8 位单分量灰度与三分量 YCbCr。渐进式（`SOF2`）、算术编码、12 位精度与 CMYK/四分量流会有意拒绝并返回描述性错误。如需更广泛的 JPEG 支持请使用 FFI JPEG 库包。
 - **WebP**：仅支持无损 `VP8L`（含 `VP8X`、Alpha、调色板、预测、颜色变换与元前缀）。有损 `VP8 `、动画 `ANIM`/`ANMF` 以及保留的 `VP8X` 特性标志会被拒绝并返回描述性错误。如需有损/动画 WebP 请使用 FFI WebP 库包。
 - 两个解码器均强制执行 `MAX_IMAGE_DIMENSION`（16384）与 `MAX_IMAGE_PIXELS`（64 MP）守卫，在畸形或截断输入上返回诊断字符串而非 panic。VP8L Predictor 变换右边缘列遵循 RFC 9649 右上角钳制规则（右边缘 `topRight = top`）。
@@ -69,7 +73,14 @@ pub fun Main() -> I64 {
 		}
 	}
 
-	// 3. 编码为 JPEG 或无损 WebP，并通过统一入口 Decode() 解码
+	// 3. 编码为 PNG、JPEG 或无损 WebP，并通过统一入口 Decode() 解码
+	let pngBytes = match image.EncodePng(resized) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println(e)
+			return 1
+		}
+	}
 	let webpBytes = match image.EncodeWebpLossless(resized) {
 		.Ok(b) => b
 		.Err(e) => {
@@ -85,8 +96,8 @@ pub fun Main() -> I64 {
 		}
 	}
 
-	match image.Decode(webpBytes) {
-		.Ok(decoded) => Println("Decoded ${image.DetectFormat(webpBytes).Name()}: ${decoded.width}x${decoded.height} (JPEG=${jpgBytes.Len()}B, WebP=${webpBytes.Len()}B)")
+	match image.Decode(pngBytes) {
+		.Ok(decoded) => Println("Decoded ${image.DetectFormat(pngBytes).Name()}: ${decoded.width}x${decoded.height} (PNG=${pngBytes.Len()}B, JPEG=${jpgBytes.Len()}B, WebP=${webpBytes.Len()}B)")
 		.Err(e) => {
 			Println(e)
 			return 1
@@ -102,7 +113,7 @@ pub fun Main() -> I64 {
 lin bench . --samples 5 --format table
 ```
 
-基准测试覆盖双线性/最近邻缩放、裁剪+翻转+灰度化、位块传输、基线 JPEG 编解码（128×96）以及无损 WebP 编解码（64×48），位于 `src/image_bench_test.lin`。
+基准测试覆盖双线性/最近邻缩放、裁剪+翻转+灰度化、位块传输、基线 JPEG 编解码（128×96）、无损 WebP 编解码（64×48）以及 PNG 编解码（64×48），位于 `src/image_bench_test.lin`。
 
 ## 开发命令
 

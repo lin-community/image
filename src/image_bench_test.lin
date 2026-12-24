@@ -145,3 +145,32 @@ fun BenchWebpDecode64x48(b: ^testing.Bench) {
 		}
 	})
 }
+
+@Bench
+fun BenchPngEncode64x48(b: ^testing.Bench) {
+	let img = BenchPatternImage(64, 48)
+	b.SetBytes(64 * 48 * 4)
+	b.Iter(() => {
+		match EncodePng(img) {
+			.Ok(bytes) => b.Keep(bytes.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchPngDecode64x48(b: ^testing.Bench) {
+	let img = BenchPatternImage(64, 48)
+	let emptyPng: List[U8] = []
+	let png = match EncodePng(img) {
+		.Ok(bytes) => bytes
+		.Err(_) => emptyPng
+	}
+	b.SetBytes(png.Len())
+	b.Iter(() => {
+		match DecodePng(png) {
+			.Ok(out) => b.Keep(out.ByteLen())
+			.Err(_) => {}
+		}
+	})
+}

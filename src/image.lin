@@ -1,4 +1,4 @@
-//! Pure-Lin JPEG (ITU-T T.81 / JFIF) and WebP Lossless (VP8L / RFC 9649) image codec
+//! Pure-Lin PNG, JPEG (ITU-T T.81 / JFIF), and WebP Lossless (VP8L / RFC 9649) image codec
 //! and RGBA8 pixel buffer manipulation library.
 
 /// Maximum supported image dimension in pixels for safety against malformed headers.
@@ -52,6 +52,7 @@ def Color: ToString {
 
 /// Detected container/codec format of an encoded image byte stream.
 pub enum ImageFormat {
+	Png
 	Jpeg
 	Webp
 	Unknown
@@ -61,6 +62,7 @@ def ImageFormat {
 	/// Returns a human-readable format name.
 	pub fun Name(self) -> String {
 		match self {
+			.Png => "PNG"
 			.Jpeg => "JPEG"
 			.Webp => "WebP"
 			.Unknown => "Unknown"
@@ -237,9 +239,12 @@ def Image {
 	}
 }
 
-/// Detects the image format from magic bytes (`JPEG` or `WebP`).
+/// Detects the image format from magic bytes (`PNG`, `JPEG`, or `WebP`).
 pub fun DetectFormat(bytes: List[U8]) -> ImageFormat {
 	let n = bytes.Len()
+	if n >= 8 && bytes[0] == 0x89 as U8 && bytes[1] == 0x50 as U8 && bytes[2] == 0x4E as U8 && bytes[3] == 0x47 as U8 && bytes[4] == 0x0D as U8 && bytes[5] == 0x0A as U8 && bytes[6] == 0x1A as U8 && bytes[7] == 0x0A as U8 {
+		return .Png
+	}
 	if n >= 3 && bytes[0] == 0xFF as U8 && bytes[1] == 0xD8 as U8 && bytes[2] == 0xFF as U8 {
 		return .Jpeg
 	}
@@ -249,9 +254,10 @@ pub fun DetectFormat(bytes: List[U8]) -> ImageFormat {
 	.Unknown
 }
 
-/// Decodes an encoded JPEG or lossless WebP image automatically using magic-byte detection.
+/// Decodes an encoded PNG, JPEG, or lossless WebP image automatically using magic-byte detection.
 pub fun Decode(bytes: List[U8]) -> Result[Image, String] {
 	match DetectFormat(bytes) {
+		.Png => DecodePng(bytes)
 		.Jpeg => DecodeJpeg(bytes)
 		.Webp => DecodeWebp(bytes)
 		.Unknown => .Err("image: unknown or unsupported image format")
