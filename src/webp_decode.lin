@@ -1,6 +1,13 @@
 // WebP Lossless (VP8L / RFC 9649) image stream and RIFF container decoder.
 
-fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLevel: Bool, mapX: Slice[I64], mapY: Slice[I64]) -> Result[List[U32], String] {
+fun Vp8lDecodeImageStream(
+	br: ^Vp8lBitReader,
+	width: I64,
+	height: I64,
+	isTopLevel: Bool,
+	mapX: Slice[I64],
+	mapY: Slice[I64],
+) -> Result[List[U32], String] {
 	// 1. Color cache.
 	let useColorCache = match Vp8lBrReadBits(br, 1) {
 		.Ok(v) => v
@@ -46,7 +53,7 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 			var maxGroup: I64 = 0
 			var mi: I64 = 0
 			for mi < metaImage.Len() {
-				let gid = (metaImage[mi] >> 8 as U32 & 0xFFFF as U32) as I64
+				let gid = ((metaImage[mi] >> (8 as U32)) & (0xFFFF as U32)) as I64
 				if gid > maxGroup {
 					maxGroup = gid
 				}
@@ -108,7 +115,7 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 	for pos < totalPixels {
 		var grpIdx: I64 = 0
 		if hasMeta {
-			grpIdx = (metaImage[(curY >> huffmanBits) * metaW + (curX >> huffmanBits)] >> 8 as U32 & 0xFFFF as U32) as I64
+			grpIdx = ((metaImage[(curY >> huffmanBits) * metaW + (curX >> huffmanBits)] >> (8 as U32)) & (0xFFFF as U32)) as I64
 		}
 		let greenTree = greenTrees[grpIdx]
 		let sym = match Vp8lDecodeSymbol(br, greenTree) {
@@ -132,7 +139,7 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 			let argb = Vp8lPackArgb(alpha, red, sym, blue)
 			pixels[pos] = argb
 			if colorCacheBits > 0 {
-				let hash = (argb * VP8L_COLOR_CACHE_HASH_MULT >> cacheShift) as I64
+				let hash = ((argb * VP8L_COLOR_CACHE_HASH_MULT) >> cacheShift) as I64
 				colorCache[hash] = argb
 			}
 			pos += 1
@@ -164,7 +171,7 @@ fun Vp8lDecodeImageStream(br: ^Vp8lBitReader, width: I64, height: I64, isTopLeve
 				let argb = pixels[pos - dist]
 				pixels[pos] = argb
 				if colorCacheBits > 0 {
-					let hash = (argb * VP8L_COLOR_CACHE_HASH_MULT >> cacheShift) as I64
+					let hash = ((argb * VP8L_COLOR_CACHE_HASH_MULT) >> cacheShift) as I64
 					colorCache[hash] = argb
 				}
 				pos += 1
@@ -240,7 +247,9 @@ fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, S
 			.Ok(v) => v
 			.Err(e) => return .Err(e)
 		}
-		if hasTransform == 0 { break }
+		if hasTransform == 0 {
+			break
+		}
 		let kind = match Vp8lBrReadBits(br, 2) {
 			.Ok(v) => v
 			.Err(e) => return .Err(e)
@@ -362,7 +371,9 @@ fun MatchFourCC(data: List[U8], off: I64, c0: U8, c1: U8, c2: U8, c3: U8) -> Boo
 /// Decodes a RIFF WebP Lossless (`VP8L`, including `VP8X` extended container) byte stream into an RGBA8 `Image`.
 pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
 	let n = data.Len()
-	if n < 12 { return .Err("webp: input too short (${n} bytes)") }
+	if n < 12 {
+		return .Err("webp: input too short (${n} bytes)")
+	}
 	if !MatchFourCC(data, 0, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8) {
 		return .Err("webp: missing RIFF header")
 	}
@@ -394,8 +405,10 @@ pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
 				return .Err("webp: truncated VP8X chunk (${chunkSize} bytes)")
 			}
 			let flags = data[payloadStart] as I64
-			if flags & 0x02 != 0 { return .Err("webp: animated WebP is not supported") }
-			if flags & 0xC1 != 0 {
+			if (flags & 0x02) != 0 {
+				return .Err("webp: animated WebP is not supported")
+			}
+			if (flags & 0xC1) != 0 {
 				return .Err("webp: reserved VP8X feature flags set (0x${flags})")
 			}
 		}

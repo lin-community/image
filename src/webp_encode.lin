@@ -3,7 +3,9 @@
 const VP8L_MAX_PREALLOC_TOKENS: I64 = 1048576
 
 fun Vp8lTokenCapacity(totalPixels: I64) -> I64 {
-	if totalPixels <= 0 { return 0 }
+	if totalPixels <= 0 {
+		return 0
+	}
 	if totalPixels > VP8L_MAX_PREALLOC_TOKENS {
 		VP8L_MAX_PREALLOC_TOKENS
 	} else {
@@ -14,16 +16,18 @@ fun Vp8lTokenCapacity(totalPixels: I64) -> I64 {
 /// Conservative output preallocation (`~5 bytes/pixel + RIFF/VP8L header`) capped
 /// at 16 MiB. Returns `0` when dimensions cannot be safely multiplied.
 fun Vp8lOutputCapacity(width: I64, height: I64) -> I64 {
-	if width <= 0 || height <= 0 { return 0 }
-	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION { return 0 }
-	if width > MAX_IMAGE_PIXELS / height { return 0 }
+	if width <= 0 || height <= 0 {
+		return 0
+	}
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+		return 0
+	}
+	if width > MAX_IMAGE_PIXELS / height {
+		return 0
+	}
 	let cap = width * height * 5 + 128
 	let maxCap: I64 = 16 * 1024 * 1024
-	if cap > maxCap {
-		maxCap
-	} else {
-		cap
-	}
+	if cap > maxCap { maxCap } else { cap }
 }
 
 /// Encodes an RGBA8 `Image` into a lossless RIFF WebP (`VP8L` / RFC 9649) byte stream.
@@ -104,7 +108,7 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 			}
 			// Candidate 3: 2-pixel hash table lookup.
 			if pos + 1 < totalPixels {
-				let h = ((argb[pos] ^ argb[pos + 1] * 2654435761 as U32) >> 20 as U32) as I64 & hashMask
+				let h = (((argb[pos] ^ argb[pos + 1] * 2654435761 as U32) >> (20 as U32)) as I64) & hashMask
 				let prev = hashHead[h]
 				if prev >= 0 && pos - prev <= 65536 {
 					var l: I64 = 0
@@ -134,17 +138,17 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 			let skipLimit = MinI64(bestLen, 16)
 			var sk: I64 = 1
 			for sk < skipLimit && pos + sk + 1 < totalPixels {
-				let h2 = ((argb[pos + sk] ^ argb[pos + sk + 1] * 2654435761 as U32) >> 20 as U32) as I64 & hashMask
+				let h2 = (((argb[pos + sk] ^ argb[pos + sk + 1] * 2654435761 as U32) >> (20 as U32)) as I64) & hashMask
 				hashHead[h2] = pos + sk
 				sk += 1
 			}
 			pos += bestLen
 		} else {
 			let p = argb[pos]
-			let a = (p >> 24 as U32 & 0xFF as U32) as I64
-			let r = (p >> 16 as U32 & 0xFF as U32) as I64
-			let g = (p >> 8 as U32 & 0xFF as U32) as I64
-			let b = (p & 0xFF as U32) as I64
+			let a = ((p >> (24 as U32)) & (0xFF as U32)) as I64
+			let r = ((p >> (16 as U32)) & (0xFF as U32)) as I64
+			let g = ((p >> (8 as U32)) & (0xFF as U32)) as I64
+			let b = (p & (0xFF as U32)) as I64
 			tokKind.Push(0)
 			tokVal.Push(pos)
 			tokDist.Push(0)
@@ -202,10 +206,10 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 	for ti < tokKind.Len() {
 		if tokKind[ti] == 0 {
 			let p = argb[tokVal[ti]]
-			let a = (p >> 24 as U32 & 0xFF as U32) as I64
-			let r = (p >> 16 as U32 & 0xFF as U32) as I64
-			let g = (p >> 8 as U32 & 0xFF as U32) as I64
-			let b = (p & 0xFF as U32) as I64
+			let a = ((p >> (24 as U32)) & (0xFF as U32)) as I64
+			let r = ((p >> (16 as U32)) & (0xFF as U32)) as I64
+			let g = ((p >> (8 as U32)) & (0xFF as U32)) as I64
+			let b = (p & (0xFF as U32)) as I64
 			Vp8lBwWriteBits(bw, tGreen.revCodes[g], tGreen.lens[g])
 			Vp8lBwWriteBits(bw, tRed.revCodes[r], tRed.lens[r])
 			Vp8lBwWriteBits(bw, tBlue.revCodes[b], tBlue.lens[b])
@@ -236,13 +240,13 @@ pub fun EncodeWebpLossless(img: Image) -> Result[List[U8], String] {
 	}
 	let riffSize = 4 + 8 + payloadLen + pad
 	out[4] = (riffSize & 0xFF) as U8
-	out[5] = (riffSize >> 8 & 0xFF) as U8
-	out[6] = (riffSize >> 16 & 0xFF) as U8
-	out[7] = (riffSize >> 24 & 0xFF) as U8
+	out[5] = ((riffSize >> 8) & 0xFF) as U8
+	out[6] = ((riffSize >> 16) & 0xFF) as U8
+	out[7] = ((riffSize >> 24) & 0xFF) as U8
 	out[16] = (payloadLen & 0xFF) as U8
-	out[17] = (payloadLen >> 8 & 0xFF) as U8
-	out[18] = (payloadLen >> 16 & 0xFF) as U8
-	out[19] = (payloadLen >> 24 & 0xFF) as U8
+	out[17] = ((payloadLen >> 8) & 0xFF) as U8
+	out[18] = ((payloadLen >> 16) & 0xFF) as U8
+	out[19] = ((payloadLen >> 24) & 0xFF) as U8
 
 	.Ok(out)
 }

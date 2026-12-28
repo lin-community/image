@@ -56,7 +56,9 @@ unsafe fun Vec32AddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdAddBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -120,7 +122,9 @@ unsafe fun Vec32SubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdSubBytesMod256Ptr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -190,7 +194,9 @@ unsafe fun Vec32MinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdMinBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -260,7 +266,9 @@ unsafe fun Vec32MaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdMaxBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -324,7 +332,9 @@ unsafe fun Vec32AndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdAndBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -388,7 +398,9 @@ unsafe fun Vec32OrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdOrBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -452,7 +464,9 @@ unsafe fun Vec32XorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 unsafe fun SimdXorBytesPtr(dst: *U8, a: *U8, b: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst`, `a`, and `b` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {

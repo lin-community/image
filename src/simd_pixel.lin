@@ -70,7 +70,9 @@ unsafe fun Vec32InvertRgbPtr(dst: *U8, src: *U8, count: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 unsafe fun SimdInvertRgbPtr(dst: *U8, src: *U8, count: I64) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 	unsafe {
 		if count >= 8 && SimdUseAvx2() {
@@ -150,7 +152,9 @@ unsafe fun Vec32SetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 unsafe fun SimdSetOpaqueAlphaPtr(dst: *U8, src: *U8, count: I64) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 	unsafe {
 		if count >= 8 && SimdUseAvx2() {
@@ -230,7 +234,9 @@ unsafe fun Vec32ClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 unsafe fun SimdClearAlphaPtr(dst: *U8, src: *U8, count: I64) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` and `src` are each valid for `count * 4` bytes.
 	unsafe {
 		if count >= 8 && SimdUseAvx2() {
@@ -298,7 +304,9 @@ unsafe fun Vec32XorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
 @NoGC
 // SAFETY: caller guarantees `dst` and `src` are each valid for `len` bytes.
 unsafe fun SimdXorMaskBytesPtr(dst: *U8, src: *U8, len: I64, maskByte: U8) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` and `src` are each valid for `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {

@@ -37,33 +37,34 @@ fun PngPaeth(a: I64, b: I64, c: I64) -> I64 {
 	if pc < 0 {
 		pc = -pc
 	}
-	if pa <= pb && pa <= pc { return a }
-	if pb <= pc { return b }
+	if pa <= pb && pa <= pc {
+		return a
+	}
+	if pb <= pc {
+		return b
+	}
 	c
 }
 
 @NoGC
 fun PngAbsFiltered(v: I64) -> I64 {
-	if v <= 127 {
-		v
-	} else {
-		256 - v
-	}
+	if v <= 127 { v } else { 256 - v }
 }
 
 fun PngWriteU32BE(out: List[U8], v: U32) {
-	out.Push((v >> 24u32 & 0xFFu32) as U8)
-	out.Push((v >> 16u32 & 0xFFu32) as U8)
-	out.Push((v >> 8u32 & 0xFFu32) as U8)
+	out.Push(((v >> 24u32) & 0xFFu32) as U8)
+	out.Push(((v >> 16u32) & 0xFFu32) as U8)
+	out.Push(((v >> 8u32) & 0xFFu32) as U8)
 	out.Push((v & 0xFFu32) as U8)
 }
 
 fun PngReadU32BE(data: List[U8], off: I64) -> U32 {
-	data[off] as U32 << 24u32 | data[off + 1] as U32 << 16u32 | data[off + 2] as U32 << 8u32 | data[off + 3] as U32
+	((data[off] as U32) << 24u32) | ((data[off + 1] as U32) << 16u32) |
+		((data[off + 2] as U32) << 8u32) | (data[off + 3] as U32)
 }
 
 fun PngReadU32BEI64(data: List[U8], off: I64) -> I64 {
-	data[off] as I64 << 24 | data[off + 1] as I64 << 16 | data[off + 2] as I64 << 8 | data[off + 3] as I64
+	((data[off] as I64) << 24) | ((data[off + 1] as I64) << 16) | ((data[off + 2] as I64) << 8) | (data[off + 3] as I64)
 }
 
 fun PngChunkIsType(data: List[U8], off: I64, c0: U8, c1: U8, c2: U8, c3: U8) -> Bool {
@@ -131,7 +132,7 @@ pub fun EncodePng(img: Image) -> Result[List[U8], String] {
 				sNone += PngAbsFiltered(x)
 				sSub += PngAbsFiltered(x - a & 0xFF)
 				sUp += PngAbsFiltered(x - b & 0xFF)
-				sAvg += PngAbsFiltered(x - (a + b >> 1) & 0xFF)
+				sAvg += PngAbsFiltered(x - ((a + b) >> 1) & 0xFF)
 				sPaeth += PngAbsFiltered(x - PngPaeth(a, b, c) & 0xFF)
 				i += 1
 			}
@@ -213,7 +214,7 @@ pub fun EncodePng(img: Image) -> Result[List[U8], String] {
 					let x = pixels[rowOff + i] as I64
 					let a = pixels[rowOff + i - bpp] as I64
 					let b = pixels[prevOff + i] as I64
-					filtered.Push((x - (a + b >> 1) & 0xFF) as U8)
+					filtered.Push((x - ((a + b) >> 1) & 0xFF) as U8)
 					i += 1
 				}
 			} else {

@@ -12,7 +12,9 @@ unsafe fun ScalarFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
 	unsafe {
 		var i: I64 = 0
 		for i < len {
-			if *(a + i) != *(b + i) { return i }
+			if *(a + i) != *(b + i) {
+				return i
+			}
 			i += 1
 		}
 		-1
@@ -33,7 +35,9 @@ unsafe fun Vec16FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
 			i += 16
 		}
 		for i < len {
-			if *(a + i) != *(b + i) { return i }
+			if *(a + i) != *(b + i) {
+				return i
+			}
 			i += 1
 		}
 		-1
@@ -62,7 +66,9 @@ unsafe fun Vec32FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
 			i += 16
 		}
 		for i < len {
-			if *(a + i) != *(b + i) { return i }
+			if *(a + i) != *(b + i) {
+				return i
+			}
 			i += 1
 		}
 		-1
@@ -72,7 +78,9 @@ unsafe fun Vec32FirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
 @NoGC
 // SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
 unsafe fun SimdFirstDiffBytePtr(a: *U8, b: *U8, len: I64) -> I64 {
-	if len <= 0 { return -1 }
+	if len <= 0 {
+		return -1
+	}
 	// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -159,7 +167,9 @@ unsafe fun Vec32CountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
 @NoGC
 // SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
 unsafe fun SimdCountDiffBytesPtr(a: *U8, b: *U8, len: I64) -> I64 {
-	if len <= 0 { return 0 }
+	if len <= 0 {
+		return 0
+	}
 	// SAFETY: caller guarantees `a` and `b` are each valid for reads of `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {

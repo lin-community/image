@@ -1,7 +1,6 @@
 // Runtime-dispatched SIMD (`core.simd.{U8x16, U8x32}`) dispatch helpers, zero fill,
 // overlap-safe byte copy, and RGBA solid fill kernels with scalar fallbacks.
 
-import core.bits
 import core.cpu
 import core.mem
 import core.simd
@@ -13,7 +12,8 @@ fun SimdUseAvx2() -> Bool {
 
 @NoGC
 fun SimdUseVec16() -> Bool {
-	BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32
+	(BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd)) ||
+		(BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42)) || BuildTarget.ARCH == .Wasm32
 }
 
 @NoGC
@@ -85,7 +85,9 @@ unsafe fun Vec32ZeroBytesPtr(dst: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` is valid for writes of `len` bytes.
 unsafe fun SimdZeroBytesPtr(dst: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` is valid for writes of `len` bytes.
 	unsafe {
 		if len >= 32 && SimdUseAvx2() {
@@ -158,14 +160,18 @@ unsafe fun Vec32CopyBytesPtr(dst: *U8, src: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` and `src` are valid for `len` bytes (SIMD variants require non-overlapping spans).
 unsafe fun SimdCopyBytesPtr(dst: *U8, src: *U8, len: I64) {
-	if len <= 0 { return }
+	if len <= 0 {
+		return
+	}
 	let d = dst as USize
 	let s = src as USize
-	if d == s { return }
+	if d == s {
+		return
+	}
 	let n = len as USize
 	// SAFETY: caller guarantees `dst` and `src` are valid for `len` bytes (SIMD variants require non-overlapping spans).
 	unsafe {
-		if d > s && d - s < n || s > d && s - d < n {
+		if (d > s && d - s < n) || (s > d && s - d < n) {
 			mem.Move(dst, src, len)
 			return
 		}
@@ -185,7 +191,8 @@ unsafe fun SimdCopyBytesPtr(dst: *U8, src: *U8, len: I64) {
 // SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 unsafe fun ScalarFillColorPtr(dst: *U8, count: I64, color: Color) {
 	unsafe {
-		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+			((color.a as U32) << 24u32)
 		var i: I64 = 0
 		for i < count {
 			*((dst + i * 4) as *U32) = packed
@@ -212,7 +219,8 @@ unsafe fun Vec16FillColorPtr(dst: *U8, count: I64, color: Color) {
 			pat.Store(dst + i)
 			i += 16
 		}
-		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+			((color.a as U32) << 24u32)
 		for i + 4 <= total {
 			*((dst + i) as *U32) = packed
 			i += 4
@@ -235,7 +243,8 @@ unsafe fun Vec32FillColorPtr(dst: *U8, count: I64, color: Color) {
 			pat.lo.Store(dst + i)
 			i += 16
 		}
-		let packed = color.r as U32 | color.g as U32 << 8u32 | color.b as U32 << 16u32 | color.a as U32 << 24u32
+		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+			((color.a as U32) << 24u32)
 		for i + 4 <= total {
 			*((dst + i) as *U32) = packed
 			i += 4
@@ -246,7 +255,9 @@ unsafe fun Vec32FillColorPtr(dst: *U8, count: I64, color: Color) {
 @NoGC
 // SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 unsafe fun SimdFillColorPtr(dst: *U8, count: I64, color: Color) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	// SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 	unsafe {
 		if count >= 8 && SimdUseAvx2() {

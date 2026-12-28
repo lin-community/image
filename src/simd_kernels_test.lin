@@ -21,7 +21,7 @@ fun SimdMakePatternBuf(n: I64, seed: I64) -> List[U8] {
 	var i: I64 = 0
 	for i < n {
 		state = state * 1103515245 + 12345 & 0x7FFFFFFF
-		let mix = (state >> 16 ^ i * 29 + seed * 7) & 0xFF
+		let mix = ((state >> 16) ^ i * 29 + seed * 7) & 0xFF
 		out.Push(mix as U8)
 		i += 1
 	}
@@ -137,7 +137,14 @@ fun TestSimdZeroAndCopyDifferential(t: ^testing.Test) {
 
 @Test
 fun TestSimdFillAndAlphaPixelDifferential(t: ^testing.Test) {
-	let colors: List[Color] = [Color.Rgba(0u8, 0u8, 0u8, 0u8), Color.Rgba(255u8, 255u8, 255u8, 255u8), Color.Rgba(1u8, 127u8, 128u8, 254u8), Color.Rgba(17u8, 83u8, 199u8, 42u8), Color.Rgba(240u8, 15u8, 90u8, 128u8), Color.Rgba(12u8, 34u8, 56u8, 78u8)]
+	let colors: List[Color] = [
+		Color.Rgba(0u8, 0u8, 0u8, 0u8),
+		Color.Rgba(255u8, 255u8, 255u8, 255u8),
+		Color.Rgba(1u8, 127u8, 128u8, 254u8),
+		Color.Rgba(17u8, 83u8, 199u8, 42u8),
+		Color.Rgba(240u8, 15u8, 90u8, 128u8),
+		Color.Rgba(12u8, 34u8, 56u8, 78u8),
+	]
 	let offsets: List[I64] = [0, 1, 2, 3, 5]
 	var cases: I64 = 0
 

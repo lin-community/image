@@ -9,7 +9,11 @@ fun MakeCheckerTile(size: I64, primary: image.Color, secondary: image.Color) -> 
 	for y < size {
 		var x: I64 = 0
 		for x < size {
-			let c = if (x / 4 + y / 4) % 2 == 0 { primary } else { secondary }
+			let c = if (x / 4 + y / 4) % 2 == 0 {
+				primary
+			} else {
+				secondary
+			}
 			tile.SetPixel(x, y, c)
 			x += 1
 		}

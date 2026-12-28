@@ -33,13 +33,17 @@ unsafe fun Vp8lApplyInversePredictorPtr(pixels: *U32, width: I64, height: I64, s
 			var x: I64 = 1
 			for x < width {
 				let pos = rowStart + x
-				let mode = (*(predData + predRow + (x >> sizeBits)) >> 8 as U32 & 0xFF as U32) as I64
+				let mode = ((*(predData + predRow + (x >> sizeBits)) >> (8 as U32)) & (0xFF as U32)) as I64
 				let left = *(pixels + pos - 1)
 				let top = *(pixels + pos - width)
 				let topLeft = *(pixels + pos - width - 1)
 				// RFC 9649 Predictor transform: at the right edge the top-right neighbor is clamped
 				// to the pixel directly above the current pixel (never the current row's first pixel).
-				let topRight = if x + 1 < width { *(pixels + pos - width + 1) } else { top }
+				let topRight = if x + 1 < width {
+					*(pixels + pos - width + 1)
+				} else {
+					top
+				}
 				var pred: U32 = 0xFF000000 as U32
 				if mode == 0 {
 					pred = 0xFF000000 as U32
@@ -81,13 +85,21 @@ unsafe fun Vp8lApplyInversePredictorPtr(pixels: *U32, width: I64, height: I64, s
 	}
 }
 
-fun Vp8lApplyInversePredictor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, predData: List[U32]) -> Result[List[U32], String] {
+fun Vp8lApplyInversePredictor(
+	pixels: List[U32],
+	width: I64,
+	height: I64,
+	sizeBits: I64,
+	predData: List[U32],
+) -> Result[List[U32], String] {
 	var badMode: I64 = 0
 	fixed (pixels, predData) {
 		// SAFETY: loop indices stay within `width * height` for `pixels` and `subW * subH` for `predData`; `topRight` clamps at `x + 1 == width`.
 		badMode = unsafe Vp8lApplyInversePredictorPtr(pixels.AsPtr(), width, height, sizeBits, predData.AsPtr())
 	}
-	if badMode != 0 { return .Err("webp: invalid predictor mode ${badMode}") }
+	if badMode != 0 {
+		return .Err("webp: invalid predictor mode ${badMode}")
+	}
 	.Ok(pixels)
 }
 
@@ -103,14 +115,14 @@ unsafe fun Vp8lApplyInverseColorPtr(pixels: *U32, width: I64, height: I64, sizeB
 			var x: I64 = 0
 			for x < width {
 				let cte = *(colorData + colorRow + (x >> sizeBits))
-				let greenToRed = (cte & 0xFF as U32) as I64
-				let greenToBlue = (cte >> 8 as U32 & 0xFF as U32) as I64
-				let redToBlue = (cte >> 16 as U32 & 0xFF as U32) as I64
+				let greenToRed = (cte & (0xFF as U32)) as I64
+				let greenToBlue = ((cte >> (8 as U32)) & (0xFF as U32)) as I64
+				let redToBlue = ((cte >> (16 as U32)) & (0xFF as U32)) as I64
 				let p = *(pixels + rowStart + x)
-				let a = (p >> 24 as U32 & 0xFF as U32) as I64
-				let r0 = (p >> 16 as U32 & 0xFF as U32) as I64
-				let g = (p >> 8 as U32 & 0xFF as U32) as I64
-				let b0 = (p & 0xFF as U32) as I64
+				let a = ((p >> (24 as U32)) & (0xFF as U32)) as I64
+				let r0 = ((p >> (16 as U32)) & (0xFF as U32)) as I64
+				let g = ((p >> (8 as U32)) & (0xFF as U32)) as I64
+				let b0 = (p & (0xFF as U32)) as I64
 				let tmpRed = r0 + Vp8lColorTransformDelta(greenToRed, g) & 0xFF
 				let tmpBlue1 = b0 + Vp8lColorTransformDelta(greenToBlue, g) & 0xFF
 				let tmpBlue = tmpBlue1 + Vp8lColorTransformDelta(redToBlue, tmpRed) & 0xFF
@@ -122,7 +134,13 @@ unsafe fun Vp8lApplyInverseColorPtr(pixels: *U32, width: I64, height: I64, sizeB
 	}
 }
 
-fun Vp8lApplyInverseColor(pixels: List[U32], width: I64, height: I64, sizeBits: I64, colorData: List[U32]) -> List[U32] {
+fun Vp8lApplyInverseColor(
+	pixels: List[U32],
+	width: I64,
+	height: I64,
+	sizeBits: I64,
+	colorData: List[U32],
+) -> List[U32] {
 	fixed (pixels, colorData) {
 		// SAFETY: loop indices stay within `width * height` for `pixels` and `subW * subH` for `colorData`.
 		unsafe Vp8lApplyInverseColorPtr(pixels.AsPtr(), width, height, sizeBits, colorData.AsPtr())
@@ -137,10 +155,10 @@ unsafe fun Vp8lApplyInverseSubtractGreenPtr(pixels: *U32, count: I64) {
 		var i: I64 = 0
 		for i < count {
 			let p = *(pixels + i)
-			let a = (p >> 24 as U32 & 0xFF as U32) as I64
-			let r = (p >> 16 as U32 & 0xFF as U32) as I64
-			let g = (p >> 8 as U32 & 0xFF as U32) as I64
-			let b = (p & 0xFF as U32) as I64
+			let a = ((p >> (24 as U32)) & (0xFF as U32)) as I64
+			let r = ((p >> (16 as U32)) & (0xFF as U32)) as I64
+			let g = ((p >> (8 as U32)) & (0xFF as U32)) as I64
+			let b = (p & (0xFF as U32)) as I64
 			*(pixels + i) = Vp8lPackArgb(a, r + g & 0xFF, g, b + g & 0xFF)
 			i += 1
 		}
@@ -157,7 +175,16 @@ fun Vp8lApplyInverseSubtractGreen(pixels: List[U32]) -> List[U32] {
 
 @NoGC
 // SAFETY: caller guarantees `out` holds `origWidth*height`, `pixels` holds `packedWidth*height`, and `palette` holds `colorTableSize` `U32`s.
-unsafe fun Vp8lApplyInverseColorIndexingPtr(out: *U32, pixels: *U32, packedWidth: I64, origWidth: I64, height: I64, widthBits: I64, palette: *U32, colorTableSize: I64) {
+unsafe fun Vp8lApplyInverseColorIndexingPtr(
+	out: *U32,
+	pixels: *U32,
+	packedWidth: I64,
+	origWidth: I64,
+	height: I64,
+	widthBits: I64,
+	palette: *U32,
+	colorTableSize: I64,
+) {
 	unsafe {
 		let bitsPerPixel = 8 >> widthBits
 		let pixelMask = (1 << bitsPerPixel) - 1
@@ -169,9 +196,9 @@ unsafe fun Vp8lApplyInverseColorIndexingPtr(out: *U32, pixels: *U32, packedWidth
 			var x: I64 = 0
 			for x < origWidth {
 				let packed = *(pixels + srcRow + (x >> widthBits))
-				let green = (packed >> 8 as U32 & 0xFF as U32) as I64
+				let green = ((packed >> (8 as U32)) & (0xFF as U32)) as I64
 				let shift = (x & pixelsPerEntryMask) * bitsPerPixel
-				let idx = green >> shift & pixelMask
+				let idx = (green >> shift) & pixelMask
 				if idx < colorTableSize {
 					*(out + dstRow + x) = *(palette + idx)
 				} else {
@@ -184,16 +211,34 @@ unsafe fun Vp8lApplyInverseColorIndexingPtr(out: *U32, pixels: *U32, packedWidth
 	}
 }
 
-fun Vp8lApplyInverseColorIndexing(pixels: List[U32], packedWidth: I64, origWidth: I64, height: I64, widthBits: I64, palette: List[U32]) -> List[U32] {
+fun Vp8lApplyInverseColorIndexing(
+	pixels: List[U32],
+	packedWidth: I64,
+	origWidth: I64,
+	height: I64,
+	widthBits: I64,
+	palette: List[U32],
+) -> List[U32] {
 	let colorTableSize = palette.Len()
 	let outLen = origWidth * height
 	let out: List[U32] = List[U32].WithCapacity(outLen)
-	if outLen <= 0 { return out }
+	if outLen <= 0 {
+		return out
+	}
 	// SAFETY: capacity is `outLen` (> 0); immediately overwritten by the following transform/conversion kernel.
 	unsafe out.SetLen(outLen)
 	fixed (out, pixels, palette) {
 		// SAFETY: palette lookups are guarded by `idx < colorTableSize`; source/dest coordinates stay within row bounds.
-		unsafe Vp8lApplyInverseColorIndexingPtr(out.AsPtr(), pixels.AsPtr(), packedWidth, origWidth, height, widthBits, palette.AsPtr(), colorTableSize)
+		unsafe Vp8lApplyInverseColorIndexingPtr(
+			out.AsPtr(),
+			pixels.AsPtr(),
+			packedWidth,
+			origWidth,
+			height,
+			widthBits,
+			palette.AsPtr(),
+			colorTableSize,
+		)
 	}
 	out
 }
@@ -206,10 +251,10 @@ unsafe fun Vp8lArgbToRgbaPtr(out: *U8, argb: *U32, count: I64) {
 		for i < count {
 			let p = *(argb + i)
 			let off = i * 4
-			*(out + off) = (p >> 16 as U32 & 0xFF as U32) as U8
-			*(out + off + 1) = (p >> 8 as U32 & 0xFF as U32) as U8
-			*(out + off + 2) = (p & 0xFF as U32) as U8
-			*(out + off + 3) = (p >> 24 as U32 & 0xFF as U32) as U8
+			*(out + off) = ((p >> (16 as U32)) & (0xFF as U32)) as U8
+			*(out + off + 1) = ((p >> (8 as U32)) & (0xFF as U32)) as U8
+			*(out + off + 2) = (p & (0xFF as U32)) as U8
+			*(out + off + 3) = ((p >> (24 as U32)) & (0xFF as U32)) as U8
 			i += 1
 		}
 	}

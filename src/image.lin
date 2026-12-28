@@ -109,7 +109,9 @@ def Image {
 		if w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION {
 			return Image{ width: 0; height: 0; pixels: [] }
 		}
-		if w == 0 || h == 0 { return Image{ width: w; height: h; pixels: [] } }
+		if w == 0 || h == 0 {
+			return Image{ width: w; height: h; pixels: [] }
+		}
 		match ValidateImageDimensions(w, h) {
 			.Ok(_) => {}
 			.Err(_) => return Image{ width: 0; height: 0; pixels: [] }
@@ -129,7 +131,9 @@ def Image {
 		if w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION {
 			return Image{ width: 0; height: 0; pixels: [] }
 		}
-		if w == 0 || h == 0 { return Image{ width: w; height: h; pixels: [] } }
+		if w == 0 || h == 0 {
+			return Image{ width: w; height: h; pixels: [] }
+		}
 		match ValidateImageDimensions(w, h) {
 			.Ok(_) => {}
 			.Err(_) => return Image{ width: 0; height: 0; pixels: [] }
@@ -242,13 +246,17 @@ def Image {
 /// Detects the image format from magic bytes (`PNG`, `JPEG`, or `WebP`).
 pub fun DetectFormat(bytes: List[U8]) -> ImageFormat {
 	let n = bytes.Len()
-	if n >= 8 && bytes[0] == 0x89 as U8 && bytes[1] == 0x50 as U8 && bytes[2] == 0x4E as U8 && bytes[3] == 0x47 as U8 && bytes[4] == 0x0D as U8 && bytes[5] == 0x0A as U8 && bytes[6] == 0x1A as U8 && bytes[7] == 0x0A as U8 {
+	if n >= 8 && bytes[0] == 0x89 as U8 && bytes[1] == 0x50 as U8 && bytes[2] == 0x4E as U8 &&
+			bytes[3] == 0x47 as U8 && bytes[4] == 0x0D as U8 && bytes[5] == 0x0A as U8 &&
+			bytes[6] == 0x1A as U8 && bytes[7] == 0x0A as U8 {
 		return .Png
 	}
 	if n >= 3 && bytes[0] == 0xFF as U8 && bytes[1] == 0xD8 as U8 && bytes[2] == 0xFF as U8 {
 		return .Jpeg
 	}
-	if n >= 12 && bytes[0] == 0x52 as U8 && bytes[1] == 0x49 as U8 && bytes[2] == 0x46 as U8 && bytes[3] == 0x46 as U8 && bytes[8] == 0x57 as U8 && bytes[9] == 0x45 as U8 && bytes[10] == 0x42 as U8 && bytes[11] == 0x50 as U8 {
+	if n >= 12 && bytes[0] == 0x52 as U8 && bytes[1] == 0x49 as U8 && bytes[2] == 0x46 as U8 &&
+			bytes[3] == 0x46 as U8 && bytes[8] == 0x57 as U8 && bytes[9] == 0x45 as U8 &&
+			bytes[10] == 0x42 as U8 && bytes[11] == 0x50 as U8 {
 		return .Webp
 	}
 	.Unknown
@@ -266,9 +274,13 @@ pub fun Decode(bytes: List[U8]) -> Result[Image, String] {
 
 /// Reads the RGBA pixel at `(x, y)`, or `.None` if out of bounds.
 pub fun GetPixel(img: Image, x: I64, y: I64) -> Option[Color] {
-	if x < 0 || y < 0 || x >= img.width || y >= img.height { return .None }
+	if x < 0 || y < 0 || x >= img.width || y >= img.height {
+		return .None
+	}
 	let idx = (y * img.width + x) * 4
-	if idx + 3 >= img.pixels.Len() { return .None }
+	if idx + 3 >= img.pixels.Len() {
+		return .None
+	}
 	.Some(Color{
 		r: img.pixels[idx]
 		g: img.pixels[idx + 1]
@@ -279,9 +291,13 @@ pub fun GetPixel(img: Image, x: I64, y: I64) -> Option[Color] {
 
 /// Writes `color` at `(x, y)` in-place; out-of-bounds coordinates are safely ignored.
 pub fun SetPixel(img: Image, x: I64, y: I64, color: Color) {
-	if x < 0 || y < 0 || x >= img.width || y >= img.height { return }
+	if x < 0 || y < 0 || x >= img.width || y >= img.height {
+		return
+	}
 	let idx = (y * img.width + x) * 4
-	if idx + 3 >= img.pixels.Len() { return }
+	if idx + 3 >= img.pixels.Len() {
+		return
+	}
 	img.pixels[idx] = color.r
 	img.pixels[idx + 1] = color.g
 	img.pixels[idx + 2] = color.b

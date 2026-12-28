@@ -43,12 +43,14 @@ fun JpegBwEmitByte(bw: ^JpegBitWriter, b: I64) {
 }
 
 fun JpegBwWriteBits(bw: ^JpegBitWriter, code: I64, nbits: I64) {
-	if nbits <= 0 { return }
-	bw.bitBuf = bw.bitBuf << nbits | code & (1 << nbits) - 1
+	if nbits <= 0 {
+		return
+	}
+	bw.bitBuf = (bw.bitBuf << nbits) | (code & (1 << nbits) - 1)
 	bw.bitCount += nbits
 	for bw.bitCount >= 8 {
 		bw.bitCount -= 8
-		JpegBwEmitByte(bw, bw.bitBuf >> bw.bitCount & 0xFF)
+		JpegBwEmitByte(bw, (bw.bitBuf >> bw.bitCount) & 0xFF)
 	}
 }
 
@@ -56,7 +58,7 @@ fun JpegBwFlush(bw: ^JpegBitWriter) {
 	if bw.bitCount > 0 {
 		let padBits = 8 - bw.bitCount
 		let padMask = (1 << padBits) - 1
-		let finalByte = (bw.bitBuf << padBits | padMask) & 0xFF
+		let finalByte = ((bw.bitBuf << padBits) | padMask) & 0xFF
 		JpegBwEmitByte(bw, finalByte)
 		bw.bitBuf = 0
 		bw.bitCount = 0
@@ -75,7 +77,9 @@ fun JpegBitSize(v: I64) -> I64 {
 }
 
 fun JpegEncodeSignedVal(bw: ^JpegBitWriter, v: I64, bits: I64) {
-	if bits <= 0 { return }
+	if bits <= 0 {
+		return
+	}
 	if v >= 0 {
 		JpegBwWriteBits(bw, v, bits)
 	} else {
@@ -135,7 +139,19 @@ fun JpegEmitDht(out: List[U8], tcTh: I64, bits: Slice[I64], vals: Slice[I64]) {
 	}
 }
 
-fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: Slice[I64], zigzag: Slice[I64], qtZigzag: List[I64], dcEnc: JpegHuffEnc, acEnc: JpegHuffEnc, dcPred: I64, coeffs: List[I64], qz: List[I64], dctTmp: List[I64]) -> I64 {
+fun JpegEncodeBlock(
+	bw: ^JpegBitWriter,
+	samples: List[I64],
+	cosTbl: Slice[I64],
+	zigzag: Slice[I64],
+	qtZigzag: List[I64],
+	dcEnc: JpegHuffEnc,
+	acEnc: JpegHuffEnc,
+	dcPred: I64,
+	coeffs: List[I64],
+	qz: List[I64],
+	dctTmp: List[I64],
+) -> I64 {
 	JpegFdct8x8(samples, cosTbl, coeffs, dctTmp)
 
 	var k: I64 = 0
@@ -169,7 +185,7 @@ fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: Slice[I64], 
 				zeroRun -= 16
 			}
 			let acBits = JpegBitSize(ac)
-			let sym = zeroRun << 4 | acBits
+			let sym = (zeroRun << 4) | acBits
 			JpegBwWriteBits(bw, acEnc.codes[sym], acEnc.lens[sym])
 			JpegEncodeSignedVal(bw, ac, acBits)
 			zeroRun = 0
@@ -189,16 +205,18 @@ fun JpegEncodeBlock(bw: ^JpegBitWriter, samples: List[I64], cosTbl: Slice[I64], 
 /// Returns `0` for dimensions that are non-positive, oversized, or overflow-prone so
 /// encoding still proceeds safely with an uninitialized output buffer.
 fun JpegOutputCapacity(width: I64, height: I64) -> I64 {
-	if width <= 0 || height <= 0 { return 0 }
-	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION { return 0 }
-	if width > MAX_IMAGE_PIXELS / height { return 0 }
+	if width <= 0 || height <= 0 {
+		return 0
+	}
+	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+		return 0
+	}
+	if width > MAX_IMAGE_PIXELS / height {
+		return 0
+	}
 	let cap = width * height * 3 + 2048
 	let maxCap: I64 = 64 * 1024 * 1024
-	if cap > maxCap {
-		maxCap
-	} else {
-		cap
-	}
+	if cap > maxCap { maxCap } else { cap }
 }
 
 /// Encodes an RGBA8 `Image` into a JFIF Baseline JPEG byte stream (`quality` clamped to `1..100`).
@@ -313,9 +331,9 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 					let r = img.pixels[idx] as I64
 					let g = img.pixels[idx + 1] as I64
 					let b = img.pixels[idx + 2] as I64
-					let yv = ClampI64((19595 * r + 38470 * g + 7471 * b + 32768 >> 16) - 128, -128, 127)
-					let cbv = ClampI64(-11056 * r - 21712 * g + 32768 * b + 32768 >> 16, -128, 127)
-					let crv = ClampI64(32768 * r - 27440 * g - 5328 * b + 32768 >> 16, -128, 127)
+					let yv = ClampI64(((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128, -128, 127)
+					let cbv = ClampI64((-11056 * r - 21712 * g + 32768 * b + 32768) >> 16, -128, 127)
+					let crv = ClampI64((32768 * r - 27440 * g - 5328 * b + 32768) >> 16, -128, 127)
 					let bi = py * 8 + px
 					yBlk[bi] = yv
 					cbBlk[bi] = cbv
@@ -325,8 +343,32 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 				py += 1
 			}
 			dcY = JpegEncodeBlock(bw, yBlk, cosTbl, zigzag, qtLuma, dcLumaEnc, acLumaEnc, dcY, dctCoeffs, dctQuant, dctTmp)
-			dcCb = JpegEncodeBlock(bw, cbBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCb, dctCoeffs, dctQuant, dctTmp)
-			dcCr = JpegEncodeBlock(bw, crBlk, cosTbl, zigzag, qtChroma, dcChromaEnc, acChromaEnc, dcCr, dctCoeffs, dctQuant, dctTmp)
+			dcCb = JpegEncodeBlock(
+				bw,
+				cbBlk,
+				cosTbl,
+				zigzag,
+				qtChroma,
+				dcChromaEnc,
+				acChromaEnc,
+				dcCb,
+				dctCoeffs,
+				dctQuant,
+				dctTmp,
+			)
+			dcCr = JpegEncodeBlock(
+				bw,
+				crBlk,
+				cosTbl,
+				zigzag,
+				qtChroma,
+				dcChromaEnc,
+				acChromaEnc,
+				dcCr,
+				dctCoeffs,
+				dctQuant,
+				dctTmp,
+			)
 			bx += 8
 		}
 		by += 8
