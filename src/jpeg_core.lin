@@ -423,39 +423,103 @@ fun JpegSignExtend(v: I64, bits: I64) -> I64 {
 
 @NoGC
 // SAFETY: caller guarantees `coeffs`, `cosTbl`, `outBlock`, and `tmp` each point to at least 64 valid `I64` elements.
-unsafe fun JpegIdct8x8Ptr(coeffs: *I64, cosTbl: *I64, outBlock: *I64, tmp: *I64) {
+unsafe fun JpegIdct8x8Ptr(coeffs: *I64, _cosTbl: *I64, outBlock: *I64, tmp: *I64) {
 	unsafe {
+		// Row pass using exact even/odd butterfly matching `JPEG_DCT_COS`.
 		var y: I64 = 0
 		for y < 8 {
-			let rowOff = y * 8
-			var x: I64 = 0
-			for x < 8 {
-				var sum: I64 = 0
-				var u: I64 = 0
-				for u < 8 {
-					sum += *(coeffs + rowOff + u) * *(cosTbl + u * 8 + x)
-					u += 1
-				}
-				*(tmp + rowOff + x) = (sum + 1024) >> 11
-				x += 1
+			let rp = coeffs + y * 8
+			let tp = tmp + y * 8
+			let c0 = *rp
+			let c1 = *(rp + 1)
+			let c2 = *(rp + 2)
+			let c3 = *(rp + 3)
+			let c4 = *(rp + 4)
+			let c5 = *(rp + 5)
+			let c6 = *(rp + 6)
+			let c7 = *(rp + 7)
+			if (c1 | c2 | c3 | c4 | c5 | c6 | c7) == 0 {
+				let dc = (c0 * 11585 + 1024) >> 11
+				*tp = dc
+				*(tp + 1) = dc
+				*(tp + 2) = dc
+				*(tp + 3) = dc
+				*(tp + 4) = dc
+				*(tp + 5) = dc
+				*(tp + 6) = dc
+				*(tp + 7) = dc
+			} else {
+				let t0 = c0 * 11585
+				let t4 = c4 * 11585
+				let e0 = t0 + t4
+				let e1 = t0 - t4
+				let e2 = c2 * 15137 + c6 * 6270
+				let e3 = c2 * 6270 - c6 * 15137
+				let s0 = e0 + e2
+				let s3 = e0 - e2
+				let s1 = e1 + e3
+				let s2 = e1 - e3
+				let o0 = c1 * 16069 + c3 * 13623 + c5 * 9102 + c7 * 3196
+				let o1 = c1 * 13623 - c3 * 3196 - c5 * 16069 - c7 * 9102
+				let o2 = c1 * 9102 - c3 * 16069 + c5 * 3196 + c7 * 13623
+				let o3 = c1 * 3196 - c3 * 9102 + c5 * 13623 - c7 * 16069
+				*tp = (s0 + o0 + 1024) >> 11
+				*(tp + 1) = (s1 + o1 + 1024) >> 11
+				*(tp + 2) = (s2 + o2 + 1024) >> 11
+				*(tp + 3) = (s3 + o3 + 1024) >> 11
+				*(tp + 4) = (s3 - o3 + 1024) >> 11
+				*(tp + 5) = (s2 - o2 + 1024) >> 11
+				*(tp + 6) = (s1 - o1 + 1024) >> 11
+				*(tp + 7) = (s0 - o0 + 1024) >> 11
 			}
 			y += 1
 		}
-		var x2: I64 = 0
-		for x2 < 8 {
-			var y2: I64 = 0
-			for y2 < 8 {
-				var sum: I64 = 0
-				var v: I64 = 0
-				for v < 8 {
-					sum += *(tmp + v * 8 + x2) * *(cosTbl + v * 8 + y2)
-					v += 1
-				}
-				let sample = ((sum + 262144) >> 19) + 128
-				*(outBlock + y2 * 8 + x2) = ClampI64(sample, 0, 255)
-				y2 += 1
+		// Column pass using exact even/odd butterfly matching `JPEG_DCT_COS`.
+		var x: I64 = 0
+		for x < 8 {
+			let c0 = *(tmp + x)
+			let c1 = *(tmp + 8 + x)
+			let c2 = *(tmp + 16 + x)
+			let c3 = *(tmp + 24 + x)
+			let c4 = *(tmp + 32 + x)
+			let c5 = *(tmp + 40 + x)
+			let c6 = *(tmp + 48 + x)
+			let c7 = *(tmp + 56 + x)
+			if (c1 | c2 | c3 | c4 | c5 | c6 | c7) == 0 {
+				let dc = ClampI64(((c0 * 11585 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + x) = dc
+				*(outBlock + 8 + x) = dc
+				*(outBlock + 16 + x) = dc
+				*(outBlock + 24 + x) = dc
+				*(outBlock + 32 + x) = dc
+				*(outBlock + 40 + x) = dc
+				*(outBlock + 48 + x) = dc
+				*(outBlock + 56 + x) = dc
+			} else {
+				let t0 = c0 * 11585
+				let t4 = c4 * 11585
+				let e0 = t0 + t4
+				let e1 = t0 - t4
+				let e2 = c2 * 15137 + c6 * 6270
+				let e3 = c2 * 6270 - c6 * 15137
+				let s0 = e0 + e2
+				let s3 = e0 - e2
+				let s1 = e1 + e3
+				let s2 = e1 - e3
+				let o0 = c1 * 16069 + c3 * 13623 + c5 * 9102 + c7 * 3196
+				let o1 = c1 * 13623 - c3 * 3196 - c5 * 16069 - c7 * 9102
+				let o2 = c1 * 9102 - c3 * 16069 + c5 * 3196 + c7 * 13623
+				let o3 = c1 * 3196 - c3 * 9102 + c5 * 13623 - c7 * 16069
+				*(outBlock + x) = ClampI64(((s0 + o0 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 8 + x) = ClampI64(((s1 + o1 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 16 + x) = ClampI64(((s2 + o2 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 24 + x) = ClampI64(((s3 + o3 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 32 + x) = ClampI64(((s3 - o3 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 40 + x) = ClampI64(((s2 - o2 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 48 + x) = ClampI64(((s1 - o1 + 262144) >> 19) + 128, 0, 255)
+				*(outBlock + 56 + x) = ClampI64(((s0 - o0 + 262144) >> 19) + 128, 0, 255)
 			}
-			x2 += 1
+			x += 1
 		}
 	}
 }
@@ -469,40 +533,67 @@ fun JpegIdct8x8(coeffs: List[I64], cosTbl: Slice[I64], outBlock: List[I64], tmp:
 
 @NoGC
 // SAFETY: caller guarantees `samples`, `cosTbl`, `outCoeffs`, and `tmp` each point to at least 64 valid `I64` elements.
-unsafe fun JpegFdct8x8Ptr(samples: *I64, cosTbl: *I64, outCoeffs: *I64, tmp: *I64) {
+unsafe fun JpegFdct8x8Ptr(samples: *I64, _cosTbl: *I64, outCoeffs: *I64, tmp: *I64) {
 	unsafe {
+		// Row pass using exact even/odd butterfly matching `JPEG_DCT_COS`.
 		var y: I64 = 0
 		for y < 8 {
-			let rowOff = y * 8
-			var u: I64 = 0
-			for u < 8 {
-				let cosRow = u * 8
-				var sum: I64 = 0
-				var x: I64 = 0
-				for x < 8 {
-					sum += *(samples + rowOff + x) * *(cosTbl + cosRow + x)
-					x += 1
-				}
-				*(tmp + rowOff + u) = (sum + 1024) >> 11
-				u += 1
-			}
+			let sp = samples + y * 8
+			let tp = tmp + y * 8
+			let s0 = *sp + *(sp + 7)
+			let d0 = *sp - *(sp + 7)
+			let s1 = *(sp + 1) + *(sp + 6)
+			let d1 = *(sp + 1) - *(sp + 6)
+			let s2 = *(sp + 2) + *(sp + 5)
+			let d2 = *(sp + 2) - *(sp + 5)
+			let s3 = *(sp + 3) + *(sp + 4)
+			let d3 = *(sp + 3) - *(sp + 4)
+			let p03 = s0 + s3
+			let m03 = s0 - s3
+			let p12 = s1 + s2
+			let m12 = s1 - s2
+			*tp = ((p03 + p12) * 11585 + 1024) >> 11
+			*(tp + 4) = ((p03 - p12) * 11585 + 1024) >> 11
+			*(tp + 2) = (m03 * 15137 + m12 * 6270 + 1024) >> 11
+			*(tp + 6) = (m03 * 6270 - m12 * 15137 + 1024) >> 11
+			*(tp + 1) = (d0 * 16069 + d1 * 13623 + d2 * 9102 + d3 * 3196 + 1024) >> 11
+			*(tp + 3) = (d0 * 13623 - d1 * 3196 - d2 * 16069 - d3 * 9102 + 1024) >> 11
+			*(tp + 5) = (d0 * 9102 - d1 * 16069 + d2 * 3196 + d3 * 13623 + 1024) >> 11
+			*(tp + 7) = (d0 * 3196 - d1 * 9102 + d2 * 13623 - d3 * 16069 + 1024) >> 11
 			y += 1
 		}
-		var u2: I64 = 0
-		for u2 < 8 {
-			var v: I64 = 0
-			for v < 8 {
-				let cosRow = v * 8
-				var sum: I64 = 0
-				var y2: I64 = 0
-				for y2 < 8 {
-					sum += *(tmp + y2 * 8 + u2) * *(cosTbl + cosRow + y2)
-					y2 += 1
-				}
-				*(outCoeffs + v * 8 + u2) = (sum + 262144) >> 19
-				v += 1
-			}
-			u2 += 1
+		// Column pass using exact even/odd butterfly matching `JPEG_DCT_COS`.
+		var u: I64 = 0
+		for u < 8 {
+			let x0 = *(tmp + u)
+			let x1 = *(tmp + 8 + u)
+			let x2 = *(tmp + 16 + u)
+			let x3 = *(tmp + 24 + u)
+			let x4 = *(tmp + 32 + u)
+			let x5 = *(tmp + 40 + u)
+			let x6 = *(tmp + 48 + u)
+			let x7 = *(tmp + 56 + u)
+			let s0 = x0 + x7
+			let d0 = x0 - x7
+			let s1 = x1 + x6
+			let d1 = x1 - x6
+			let s2 = x2 + x5
+			let d2 = x2 - x5
+			let s3 = x3 + x4
+			let d3 = x3 - x4
+			let p03 = s0 + s3
+			let m03 = s0 - s3
+			let p12 = s1 + s2
+			let m12 = s1 - s2
+			*(outCoeffs + u) = ((p03 + p12) * 11585 + 262144) >> 19
+			*(outCoeffs + 32 + u) = ((p03 - p12) * 11585 + 262144) >> 19
+			*(outCoeffs + 16 + u) = (m03 * 15137 + m12 * 6270 + 262144) >> 19
+			*(outCoeffs + 48 + u) = (m03 * 6270 - m12 * 15137 + 262144) >> 19
+			*(outCoeffs + 8 + u) = (d0 * 16069 + d1 * 13623 + d2 * 9102 + d3 * 3196 + 262144) >> 19
+			*(outCoeffs + 24 + u) = (d0 * 13623 - d1 * 3196 - d2 * 16069 - d3 * 9102 + 262144) >> 19
+			*(outCoeffs + 40 + u) = (d0 * 9102 - d1 * 16069 + d2 * 3196 + d3 * 13623 + 262144) >> 19
+			*(outCoeffs + 56 + u) = (d0 * 3196 - d1 * 9102 + d2 * 13623 - d3 * 16069 + 262144) >> 19
+			u += 1
 		}
 	}
 }
