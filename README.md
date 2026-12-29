@@ -1,5 +1,7 @@
 # image
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin PNG (ISO/IEC 15948 / RFC 2083), JPEG (ITU-T T.81 / JFIF), and WebP Lossless (VP8L / RFC 9649) image codec and RGBA8 pixel buffer manipulation library for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
 Zero FFI (`[pure]`), pure-Lin dependency on [`lin-community/gzip`](https://github.com/lin-community/gzip) (`>=0.2.6`) for PNG DEFLATE/CRC-32, cross-target compatible (`native` & `wasm32-wasi`), and interoperable with reference `libwebp`, Apple ImageIO, and Go `image/jpeg`.
@@ -43,7 +45,7 @@ Add `image` to your `lin.toml`:
 
 ```toml
 [dependencies]
-image = { pkg = "lin-community/image", version = "0.2.2" }
+image = { pkg = "lin-community/image", version = "0.2.4" }
 ```
 
 ```bash

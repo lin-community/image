@@ -1,5 +1,7 @@
 # image
 
+[English](README.md) | 简体中文
+
 面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin PNG（ISO/IEC 15948 / RFC 2083）、JPEG（ITU-T T.81 / JFIF）与 WebP 无损（VP8L / RFC 9649）图像编解码器及 RGBA8 像素缓冲操作库。
 
 零 FFI（`[pure]`），仅依赖纯 Lin 包 [`lin-community/gzip`](https://github.com/lin-community/gzip)（`>=0.2.6`）用于 PNG 的 DEFLATE/CRC-32，兼容多目标（`native` 与 `wasm32-wasi`），并可与参考实现 `libwebp`、Apple ImageIO 及 Go `image/jpeg` 互操作。
