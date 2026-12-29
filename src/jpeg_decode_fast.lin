@@ -1,0 +1,231 @@
+// Single-pin @NoGC fast path for 4:4:4 baseline JPEG scans without restart intervals.
+
+fun JpegDecode444ScanFast(
+	data: List[U8],
+	pixels: List[U8],
+	width: I64,
+	height: I64,
+	mcuCols: I64,
+	mcuRows: I64,
+	brState: List[U64],
+	dcPreds: List[I64],
+	yPlane: List[I64],
+	cbPlane: List[I64],
+	crPlane: List[I64],
+	coeffsBuf: List[I64],
+	idctTmp: List[I64],
+	qtY: List[I64],
+	qtCb: List[I64],
+	qtCr: List[I64],
+	dcY: JpegHuffDec,
+	acY: JpegHuffDec,
+	dcCb: JpegHuffDec,
+	acCb: JpegHuffDec,
+	dcCr: JpegHuffDec,
+	acCr: JpegHuffDec,
+) -> Result[Bool, String] {
+	let zigzag = JPEG_ZIGZAG
+	let cosTbl = JPEG_DCT_COS
+	let dcYFS = dcY.fastSym
+	let dcYFL = dcY.fastLen
+	let dcYMin = dcY.minCode
+	let dcYMax = dcY.maxCode
+	let dcYVP = dcY.valPtr
+	let dcYV = dcY.vals
+	let acYFS = acY.fastSym
+	let acYFL = acY.fastLen
+	let acYMin = acY.minCode
+	let acYMax = acY.maxCode
+	let acYVP = acY.valPtr
+	let acYV = acY.vals
+	let dcCbFS = dcCb.fastSym
+	let dcCbFL = dcCb.fastLen
+	let dcCbMin = dcCb.minCode
+	let dcCbMax = dcCb.maxCode
+	let dcCbVP = dcCb.valPtr
+	let dcCbV = dcCb.vals
+	let acCbFS = acCb.fastSym
+	let acCbFL = acCb.fastLen
+	let acCbMin = acCb.minCode
+	let acCbMax = acCb.maxCode
+	let acCbVP = acCb.valPtr
+	let acCbV = acCb.vals
+	let dcCrFS = dcCr.fastSym
+	let dcCrFL = dcCr.fastLen
+	let dcCrMin = dcCr.minCode
+	let dcCrMax = dcCr.maxCode
+	let dcCrVP = dcCr.valPtr
+	let dcCrV = dcCr.vals
+	let acCrFS = acCr.fastSym
+	let acCrFL = acCr.fastLen
+	let acCrMin = acCr.minCode
+	let acCrMax = acCr.maxCode
+	let acCrVP = acCr.valPtr
+	let acCrV = acCr.vals
+	var fastStatus: I64 = 0
+	fixed (data, pixels, brState, dcPreds, yPlane, cbPlane, crPlane, coeffsBuf, idctTmp, qtY, qtCb, qtCr, zigzag, cosTbl, dcYFS, dcYFL, dcYMin, dcYMax, dcYVP, dcYV, acYFS, acYFL, acYMin, acYMax, acYVP, acYV, dcCbFS, dcCbFL, dcCbMin, dcCbMax, dcCbVP, dcCbV, acCbFS, acCbFL, acCbMin, acCbMax, acCbVP, acCbV, dcCrFS, dcCrFL, dcCrMin, dcCrMax, dcCrVP, dcCrV, acCrFS, acCrFL, acCrMin, acCrMax, acCrVP, acCrV) {
+		// SAFETY: all tables and pixel/plane buffers are pinned by `fixed` above for the full scan.
+		unsafe {
+			let dataPtr = data.AsPtr()
+			let dataLen = data.Len()
+			let pixPtr = pixels.AsPtr()
+			let brPtr = brState.AsPtr()
+			let dcPPtr = dcPreds.AsPtr()
+			let yPtr = yPlane.AsPtr()
+			let cbPtr = cbPlane.AsPtr()
+			let crPtr = crPlane.AsPtr()
+			let cPtr = coeffsBuf.AsPtr()
+			let tPtr = idctTmp.AsPtr()
+			let zzPtr = zigzag.AsPtr()
+			let cosPtr = cosTbl.AsPtr()
+			let qtYPtr = qtY.AsPtr()
+			let qtCbPtr = qtCb.AsPtr()
+			let qtCrPtr = qtCr.AsPtr()
+			let dcYFSP = dcYFS.AsPtr()
+			let dcYFLP = dcYFL.AsPtr()
+			let dcYMinP = dcYMin.AsPtr()
+			let dcYMaxP = dcYMax.AsPtr()
+			let dcYVPP = dcYVP.AsPtr()
+			let dcYVPt = dcYV.AsPtr()
+			let dcYVLen = dcYV.Len()
+			let acYFSP = acYFS.AsPtr()
+			let acYFLP = acYFL.AsPtr()
+			let acYMinP = acYMin.AsPtr()
+			let acYMaxP = acYMax.AsPtr()
+			let acYVPP = acYVP.AsPtr()
+			let acYVPt = acYV.AsPtr()
+			let acYVLen = acYV.Len()
+			let dcCbFSP = dcCbFS.AsPtr()
+			let dcCbFLP = dcCbFL.AsPtr()
+			let dcCbMinP = dcCbMin.AsPtr()
+			let dcCbMaxP = dcCbMax.AsPtr()
+			let dcCbVPP = dcCbVP.AsPtr()
+			let dcCbVPt = dcCbV.AsPtr()
+			let dcCbVLen = dcCbV.Len()
+			let acCbFSP = acCbFS.AsPtr()
+			let acCbFLP = acCbFL.AsPtr()
+			let acCbMinP = acCbMin.AsPtr()
+			let acCbMaxP = acCbMax.AsPtr()
+			let acCbVPP = acCbVP.AsPtr()
+			let acCbVPt = acCbV.AsPtr()
+			let acCbVLen = acCbV.Len()
+			let dcCrFSP = dcCrFS.AsPtr()
+			let dcCrFLP = dcCrFL.AsPtr()
+			let dcCrMinP = dcCrMin.AsPtr()
+			let dcCrMaxP = dcCrMax.AsPtr()
+			let dcCrVPP = dcCrVP.AsPtr()
+			let dcCrVPt = dcCrV.AsPtr()
+			let dcCrVLen = dcCrV.Len()
+			let acCrFSP = acCrFS.AsPtr()
+			let acCrFLP = acCrFL.AsPtr()
+			let acCrMinP = acCrMin.AsPtr()
+			let acCrMaxP = acCrMax.AsPtr()
+			let acCrVPP = acCrVP.AsPtr()
+			let acCrVPt = acCrV.AsPtr()
+			let acCrVLen = acCrV.Len()
+			var mr: I64 = 0
+			for mr < mcuRows && fastStatus == 0 {
+				var mc: I64 = 0
+				for mc < mcuCols {
+					fastStatus = JpegDecodeBlockFastPtr(
+						dataPtr,
+						dataLen,
+						brPtr,
+						dcYFSP,
+						dcYFLP,
+						dcYMinP,
+						dcYMaxP,
+						dcYVPP,
+						dcYVPt,
+						dcYVLen,
+						acYFSP,
+						acYFLP,
+						acYMinP,
+						acYMaxP,
+						acYVPP,
+						acYVPt,
+						acYVLen,
+						qtYPtr,
+						zzPtr,
+						cosPtr,
+						*dcPPtr,
+						dcPPtr,
+						yPtr,
+						cPtr,
+						tPtr,
+					)
+					if fastStatus != 0 {
+						break
+					}
+					fastStatus = JpegDecodeBlockFastPtr(
+						dataPtr,
+						dataLen,
+						brPtr,
+						dcCbFSP,
+						dcCbFLP,
+						dcCbMinP,
+						dcCbMaxP,
+						dcCbVPP,
+						dcCbVPt,
+						dcCbVLen,
+						acCbFSP,
+						acCbFLP,
+						acCbMinP,
+						acCbMaxP,
+						acCbVPP,
+						acCbVPt,
+						acCbVLen,
+						qtCbPtr,
+						zzPtr,
+						cosPtr,
+						*(dcPPtr + 1),
+						dcPPtr + 1,
+						cbPtr,
+						cPtr,
+						tPtr,
+					)
+					if fastStatus != 0 {
+						break
+					}
+					fastStatus = JpegDecodeBlockFastPtr(
+						dataPtr,
+						dataLen,
+						brPtr,
+						dcCrFSP,
+						dcCrFLP,
+						dcCrMinP,
+						dcCrMaxP,
+						dcCrVPP,
+						dcCrVPt,
+						dcCrVLen,
+						acCrFSP,
+						acCrFLP,
+						acCrMinP,
+						acCrMaxP,
+						acCrVPP,
+						acCrVPt,
+						acCrVLen,
+						qtCrPtr,
+						zzPtr,
+						cosPtr,
+						*(dcPPtr + 2),
+						dcPPtr + 2,
+						crPtr,
+						cPtr,
+						tPtr,
+					)
+					if fastStatus != 0 {
+						break
+					}
+					JpegPaintMcu444Ptr(pixPtr, width, height, mc * 8, mr * 8, yPtr, cbPtr, crPtr)
+					mc += 1
+				}
+				mr += 1
+			}
+		}
+	}
+	if fastStatus != 0 {
+		return .Err(JpegDecodeErrorFromCode(fastStatus))
+	}
+	.Ok(true)
+}

@@ -136,10 +136,17 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 	}
 	let maxX16 = (img.width - 1) * 65536
 	let src = img.pixels
-	// Precompute horizontal byte offsets and weights once (packed x0*4, x1*4, fx).
-	let xmap: List[I64] = List[I64].WithCapacity(newWidth * 3)
-	// SAFETY: capacity is `newWidth * 3`; the immediately following loop initializes every entry before read.
-	unsafe xmap.SetLen(newWidth * 3)
+	// Precompute horizontal byte offsets and normalized float weights once.
+	let x0Map: List[I64] = List[I64].WithCapacity(newWidth)
+	let x1Map: List[I64] = List[I64].WithCapacity(newWidth)
+	let fxMap: List[F32] = List[F32].WithCapacity(newWidth)
+	// SAFETY: capacities are `newWidth`; the immediately following loop initializes every entry before read.
+	unsafe {
+		x0Map.SetLen(newWidth)
+		x1Map.SetLen(newWidth)
+		fxMap.SetLen(newWidth)
+	}
+	let inv65536: F32 = 1.0f32 / 65536.0f32
 	var dx: I64 = 0
 	for dx < newWidth {
 		var sx16: I64 = 0
@@ -149,15 +156,16 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 		}
 		let x0 = sx16 >> 16
 		let x1 = if x0 + 1 < img.width { x0 + 1 } else { x0 }
-		xmap[dx * 3] = x0 * 4
-		xmap[dx * 3 + 1] = x1 * 4
-		xmap[dx * 3 + 2] = sx16 & 0xFFFF
+		x0Map[dx] = x0 * 4
+		x1Map[dx] = x1 * 4
+		fxMap[dx] = (sx16 & 0xFFFF) as F32 * inv65536
 		dx += 1
 	}
 	let rowElems = newWidth * 4
-	let rowA: List[I32] = List[I32].WithCapacity(rowElems)
-	let rowB: List[I32] = List[I32].WithCapacity(rowElems)
-	// SAFETY: both row caches have capacity `newWidth * 4` and are filled before reading via cachedY tracking.
+	let rowA: List[F32] = List[F32].WithCapacity(rowElems)
+	let rowB: List[F32] = List[F32].WithCapacity(rowElems)
+	let gatherBuf: List[I32] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+	// SAFETY: both planar row caches have capacity `newWidth * 4` and are filled before reading via cachedY tracking.
 	unsafe {
 		rowA.SetLen(rowElems)
 		rowB.SetLen(rowElems)
@@ -166,9 +174,9 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 	let out: List[U8] = List[U8].WithCapacity(outBytes)
 	// SAFETY: capacity is `outBytes` (validated positive, within `MAX_IMAGE_DIMENSION` and `MAX_IMAGE_PIXELS`); kernel overwrites every byte.
 	unsafe out.SetLen(outBytes)
-	fixed (src, out, xmap, rowA, rowB) {
-		// SAFETY: all buffers are pinned by `fixed`; `x0*4`/`x1*4` entries in `xmap` are clamped within each source row,
-		// and `rowA`/`rowB` hold `newWidth * 4` `I32` values matching the horizontal pass output.
+	fixed (src, out, x0Map, x1Map, fxMap, rowA, rowB, gatherBuf) {
+		// SAFETY: all buffers are pinned by `fixed`; `x0Map`/`x1Map` byte offsets are clamped within each source row,
+		// `rowA`/`rowB` hold `newWidth * 4` planar `F32`s, and `gatherBuf` holds 8 `I32` scratch elements.
 		unsafe ResizeBilinearPtr(
 			out.AsPtr(),
 			src.AsPtr(),
@@ -176,9 +184,12 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 			img.height,
 			newWidth,
 			newHeight,
-			xmap.AsPtr(),
+			x0Map.AsPtr(),
+			x1Map.AsPtr(),
+			fxMap.AsPtr(),
 			rowA.AsPtr(),
 			rowB.AsPtr(),
+			gatherBuf.AsPtr(),
 		)
 	}
 	.Ok(Image{ width: newWidth; height: newHeight; pixels: out })
@@ -216,20 +227,7 @@ unsafe fun FillColorPtr(dst: *U8, count: I64, color: Color) {
 // SAFETY: caller guarantees `dst` and `src` each hold `width * height * 4` valid bytes.
 unsafe fun FlipHorizontalPtr(dst: *U8, src: *U8, width: I64, height: I64) {
 	unsafe {
-		let rowBytes = width * 4
-		var y: I64 = 0
-		for y < height {
-			var srcIdx = y * rowBytes + rowBytes - 4
-			var dstIdx = y * rowBytes
-			var x: I64 = 0
-			for x < width {
-				*((dst + dstIdx) as *U32) = *((src + srcIdx) as *U32)
-				srcIdx -= 4
-				dstIdx += 4
-				x += 1
-			}
-			y += 1
-		}
+		FlipHorizontalPtrFast(dst, src, width, height)
 	}
 }
 
@@ -296,34 +294,9 @@ unsafe fun ResizeNearestPtr(dst: *U8, src: *U8, srcW: I64, srcH: I64, newW: I64,
 }
 
 @NoGC
-// SAFETY: caller guarantees `srcRow` holds `srcW * 4` bytes, `dstRow` holds `newW * 4` `I32` values,
-// and `xmap` holds `newW * 3` validated entries `(x0*4, x1*4, fx)` with `0 <= fx < 65536`.
-unsafe fun BilinearHorizontalRowPtr(dstRow: *I32, srcRow: *U8, newW: I64, xmap: *I64) {
-	unsafe {
-		var x: I64 = 0
-		var xm = xmap
-		var dp = dstRow
-		for x < newW {
-			let i0 = *xm
-			let i1 = *(xm + 1)
-			let fx = *(xm + 2)
-			let ifx = 65536 - fx
-			let p0 = srcRow + i0
-			let p1 = srcRow + i1
-			*dp = ((*p0 as I64 * ifx + *p1 as I64 * fx + 128) >> 8) as I32
-			*(dp + 1) = ((*(p0 + 1) as I64 * ifx + *(p1 + 1) as I64 * fx + 128) >> 8) as I32
-			*(dp + 2) = ((*(p0 + 2) as I64 * ifx + *(p1 + 2) as I64 * fx + 128) >> 8) as I32
-			*(dp + 3) = ((*(p0 + 3) as I64 * ifx + *(p1 + 3) as I64 * fx + 128) >> 8) as I32
-			xm = xm + 3
-			dp = dp + 4
-			x += 1
-		}
-	}
-}
-
-@NoGC
 // SAFETY: caller guarantees `dst` holds `newW*newH*4`, `src` holds `srcW*srcH*4`,
-// `xmap` holds `newW*3` validated `(x0*4, x1*4, fx)` entries, and `rowA`/`rowB` hold `newW*4` `I32`s.
+// `x0Ptr`/`x1Ptr`/`fxPtr` hold `newW` validated entries, `rowA`/`rowB` hold `newW*4` planar `F32`s,
+// and `gatherBuf` holds 8 `I32` scratch elements.
 unsafe fun ResizeBilinearPtr(
 	dst: *U8,
 	src: *U8,
@@ -331,9 +304,12 @@ unsafe fun ResizeBilinearPtr(
 	srcH: I64,
 	newW: I64,
 	newH: I64,
-	xmap: *I64,
-	rowA: *I32,
-	rowB: *I32,
+	x0Ptr: *I64,
+	x1Ptr: *I64,
+	fxPtr: *F32,
+	rowA: *F32,
+	rowB: *F32,
+	gatherBuf: *I32,
 ) {
 	unsafe {
 		let maxY16 = (srcH - 1) * 65536
@@ -353,7 +329,6 @@ unsafe fun ResizeBilinearPtr(
 			let y0 = sy16 >> 16
 			let fy = sy16 & 0xFFFF
 			let y1 = if y0 + 1 < srcH { y0 + 1 } else { y0 }
-			let ify = 65536 - fy
 			// Reuse horizontally interpolated source rows across consecutive destination rows.
 			if y0 == cachedY0 && y1 == cachedY1 {
 				// Both rows already cached.
@@ -371,52 +346,26 @@ unsafe fun ResizeBilinearPtr(
 				if y1 == y0 {
 					cachedY1 = y0
 				} else {
-					BilinearHorizontalRowPtr(pBot, src + y1 * srcStride, newW, xmap)
+					BilinearHorizontalRowPlanarF32Ptr(pBot, src + y1 * srcStride, newW, x0Ptr, x1Ptr, fxPtr, gatherBuf)
 					cachedY1 = y1
 				}
 			} else {
 				if y0 != cachedY0 {
-					BilinearHorizontalRowPtr(pTop, src + y0 * srcStride, newW, xmap)
+					BilinearHorizontalRowPlanarF32Ptr(pTop, src + y0 * srcStride, newW, x0Ptr, x1Ptr, fxPtr, gatherBuf)
 					cachedY0 = y0
 				}
 				if y1 == y0 {
 					cachedY1 = -1
 				} else if y1 != cachedY1 {
-					BilinearHorizontalRowPtr(pBot, src + y1 * srcStride, newW, xmap)
+					BilinearHorizontalRowPlanarF32Ptr(pBot, src + y1 * srcStride, newW, x0Ptr, x1Ptr, fxPtr, gatherBuf)
 					cachedY1 = y1
 				}
 			}
 			let dstPtr = dst + dy * dstStride
-			if y1 == y0 {
-				let rowCount = newW * 4
-				var k: I64 = 0
-				for k < rowCount {
-					let t = *(pTop + k) as I64
-					*(dstPtr + k) = ((t * 65536 + 8388608) >> 24) as U8
-					k += 1
-				}
-			} else if fy == 0 {
-				let rowCount = newW * 4
-				var k: I64 = 0
-				for k < rowCount {
-					let t = *(pTop + k) as I64
-					*(dstPtr + k) = ((t * 65536 + 8388608) >> 24) as U8
-					k += 1
-				}
+			if y1 == y0 || fy == 0 {
+				BilinearStoreRowPlanarF32Ptr(dstPtr, pTop, newW)
 			} else {
-				let rowCount = newW * 4
-				var k: I64 = 0
-				for k + 4 <= rowCount {
-					let v0 = ((*(pTop + k) as I64 * ify + *(pBot + k) as I64 * fy + 8388608) >> 24) as U8
-					let v1 = ((*(pTop + k + 1) as I64 * ify + *(pBot + k + 1) as I64 * fy + 8388608) >> 24) as U8
-					let v2 = ((*(pTop + k + 2) as I64 * ify + *(pBot + k + 2) as I64 * fy + 8388608) >> 24) as U8
-					let v3 = ((*(pTop + k + 3) as I64 * ify + *(pBot + k + 3) as I64 * fy + 8388608) >> 24) as U8
-					*(dstPtr + k) = v0
-					*(dstPtr + k + 1) = v1
-					*(dstPtr + k + 2) = v2
-					*(dstPtr + k + 3) = v3
-					k += 4
-				}
+				BilinearVerticalBlendPlanarF32Ptr(dstPtr, pTop, pBot, newW, fy)
 			}
 			dy += 1
 		}
@@ -427,21 +376,7 @@ unsafe fun ResizeBilinearPtr(
 // SAFETY: caller guarantees `dst` and `src` each hold at least `count * 4` valid bytes.
 unsafe fun ToGrayscalePtr(dst: *U8, src: *U8, count: I64) {
 	unsafe {
-		var idx: I64 = 0
-		var i: I64 = 0
-		for i < count {
-			let r = *(src + idx) as I64
-			let g = *(src + idx + 1) as I64
-			let b = *(src + idx + 2) as I64
-			let a = *(src + idx + 3)
-			let luma = ClampU8((77 * r + 150 * g + 29 * b + 128) >> 8)
-			*(dst + idx) = luma
-			*(dst + idx + 1) = luma
-			*(dst + idx + 2) = luma
-			*(dst + idx + 3) = a
-			idx += 4
-			i += 1
-		}
+		ToGrayscalePtrSimd(dst, src, count)
 	}
 }
 

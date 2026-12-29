@@ -45,7 +45,7 @@ Add `image` to your `lin.toml`:
 
 ```toml
 [dependencies]
-image = { pkg = "lin-community/image", version = "0.2.4" }
+image = { pkg = "lin-community/image", version = "0.2.6" }
 ```
 
 ```bash
@@ -114,6 +114,20 @@ pub fun Main() -> I64 {
 ```
 
 ## Benchmarks
+
+Apple M6 (`arm64`, `Lin 0.22.0-rc.1 --opt speed`, 100% pure Lin):
+
+| Operation | v0.2.5 | v0.2.6 | Speedup | Reference (`clang -O3` C, reused dst) |
+|---|---:|---:|---:|---:|
+| `ResizeBilinear` 256×256 → 512×512 | 2625.1 µs | **333.2 µs** | **7.88×** | 815.4 µs |
+| `ToGrayscale` 512×512 (BT.601, bit-exact) | 769.0 µs | **205.5 µs** | **3.74×** | 41.9 µs |
+| `EncodePng` 256×256 (adaptive 5-filter) | 9973.8 µs | **5521.5 µs** | **1.81×** | — |
+| `DecodeWebp` 256×256 (VP8L lossless) | 1299.5 µs | **830.5 µs** | **1.56×** | — |
+| `EncodeJpeg` 256×256 (`q=85`) | 5071.8 µs | **3634.2 µs** | **1.40×** | — |
+| `DecodeJpeg` 256×256 | 4530.7 µs | **3308.2 µs** | **1.37×** | — |
+| `FlipHorizontal` 512×512 | 162.8 µs | **128.3 µs** | **1.27×** | 15.4 µs |
+
+*Note: `image` benchmarks allocate a fresh output `Image`/`List[U8]` every iteration (`1 MiB` for 512×512 ops), while the C `-O3` reference writes into a reused preallocated buffer.*
 
 ```bash
 lin bench . --samples 5 --format table

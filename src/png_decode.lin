@@ -51,11 +51,7 @@ fun PngUnfilterInto(raw: List[U8], dst: List[U8], width: I64, height: I64, bpp: 
 				} else if filterType == 2u8 {
 					if y > 0 {
 						let prevRow = dp + (y - 1) * rowBytes
-						var i: I64 = 0
-						for i < rowBytes {
-							*(dstRow + i) = (*(srcRow + i) as I64 + *(prevRow + i) as I64 & 0xFF) as U8
-							i += 1
-						}
+						SimdAddBytesMod256Ptr(dstRow, srcRow, prevRow, rowBytes)
 					} else {
 						mem.Copy(dstRow, srcRow, rowBytes)
 					}

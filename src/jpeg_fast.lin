@@ -1,0 +1,666 @@
+//! `@NoGC` raw-pointer JPEG fast paths: MCU RGB<->YCbCr conversion, exact reciprocal
+//! quantization + register bit-writer block encoding, and 56-bit-refill Huffman block decoding.
+@file:NoGC
+
+import core.bits
+import core.simd
+
+/// Hardware `clz` bit-length for JPEG signed magnitude values (`0..2047`).
+fun JpegBitSizeFast(v: I64) -> I64 {
+	if v == 0 {
+		return 0
+	}
+	let av = if v < 0 { -v } else { v }
+	64 - bits.LeadingZeros64(av as U64)
+}
+
+/// `@NoGC` raw-pointer 8x8 RGBA8 -> YCbCr MCU extraction for JPEG encoding (fast unclipped interior path).
+// SAFETY: caller guarantees `pixels` holds `width * height * 4` bytes and `yBlk/cbBlk/crBlk` each hold 64 `I64`s.
+unsafe fun JpegExtractMcuRgbToYCbCrPtr(
+	pixels: *U8,
+	width: I64,
+	height: I64,
+	bx: I64,
+	by: I64,
+	yBlk: *I64,
+	cbBlk: *I64,
+	crBlk: *I64,
+) {
+	unsafe {
+		if bx + 8 <= width && by + 8 <= height {
+			var py: I64 = 0
+			for py < 8 {
+				let rowPtr = pixels + ((by + py) * width + bx) * 4
+				let bRow = py * 8
+				var px: I64 = 0
+				for px < 8 {
+					let p = rowPtr + px * 4
+					let r = *p as I64
+					let g = *(p + 1) as I64
+					let b = *(p + 2) as I64
+					let bi = bRow + px
+					*(yBlk + bi) = ClampI64(((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128, -128, 127)
+					*(cbBlk + bi) = ClampI64((-11056 * r - 21712 * g + 32768 * b + 32768) >> 16, -128, 127)
+					*(crBlk + bi) = ClampI64((32768 * r - 27440 * g - 5328 * b + 32768) >> 16, -128, 127)
+					px += 1
+				}
+				py += 1
+			}
+		} else {
+			var py: I64 = 0
+			for py < 8 {
+				let sy = MinI64(by + py, height - 1)
+				let rowOff = sy * width
+				let bRow = py * 8
+				var px: I64 = 0
+				for px < 8 {
+					let sx = MinI64(bx + px, width - 1)
+					let p = pixels + (rowOff + sx) * 4
+					let r = *p as I64
+					let g = *(p + 1) as I64
+					let b = *(p + 2) as I64
+					let bi = bRow + px
+					*(yBlk + bi) = ClampI64(((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128, -128, 127)
+					*(cbBlk + bi) = ClampI64((-11056 * r - 21712 * g + 32768 * b + 32768) >> 16, -128, 127)
+					*(crBlk + bi) = ClampI64((32768 * r - 27440 * g - 5328 * b + 32768) >> 16, -128, 127)
+					px += 1
+				}
+				py += 1
+			}
+		}
+	}
+}
+
+/// `@NoGC` raw-pointer 8x8 YCbCr 4:4:4 -> RGBA8 MCU paint for JPEG decoding.
+// SAFETY: caller guarantees `pixels` holds `width * height * 4` bytes and `yP/cbP/crP` each hold 64 `I64`s.
+unsafe fun JpegPaintMcu444Ptr(
+	pixels: *U8,
+	width: I64,
+	height: I64,
+	baseX: I64,
+	baseY: I64,
+	yP: *I64,
+	cbP: *I64,
+	crP: *I64,
+) {
+	let maxLy = MinI64(8, height - baseY)
+	let maxLx = MinI64(8, width - baseX)
+	unsafe {
+		var ly: I64 = 0
+		for ly < maxLy {
+			let outRow = pixels + ((baseY + ly) * width + baseX) * 4
+			let srcRow = ly * 8
+			var lx: I64 = 0
+			for lx < maxLx {
+				let pIdx = srcRow + lx
+				let yVal = *(yP + pIdx)
+				let cb = *(cbP + pIdx) - 128
+				let cr = *(crP + pIdx) - 128
+				let r = ClampU8(yVal + ((91881 * cr + 32768) >> 16)) as U32
+				let g = ClampU8(yVal - ((22554 * cb + 46802 * cr + 32768) >> 16)) as U32
+				let b = ClampU8(yVal + ((116130 * cb + 32768) >> 16)) as U32
+				*((outRow + lx * 4) as *U32) = r | (g << 8u32) | (b << 16u32) | 0xFF000000u32
+				lx += 1
+			}
+			ly += 1
+		}
+	}
+}
+
+/// `@NoGC` raw-pointer 8x8 grayscale -> RGBA8 MCU paint for JPEG decoding.
+// SAFETY: caller guarantees `pixels` holds `width * height * 4` bytes and `yP` holds 64 `I64`s.
+unsafe fun JpegPaintMcuGrayPtr(pixels: *U8, width: I64, height: I64, baseX: I64, baseY: I64, yP: *I64) {
+	let maxLy = MinI64(8, height - baseY)
+	let maxLx = MinI64(8, width - baseX)
+	unsafe {
+		var ly: I64 = 0
+		for ly < maxLy {
+			let outRow = pixels + ((baseY + ly) * width + baseX) * 4
+			let srcRow = ly * 8
+			var lx: I64 = 0
+			for lx < maxLx {
+				let v = ClampU8(*(yP + srcRow + lx)) as U32
+				*((outRow + lx * 4) as *U32) = v | (v << 8u32) | (v << 16u32) | 0xFF000000u32
+				lx += 1
+			}
+			ly += 1
+		}
+	}
+}
+
+/// `@NoGC` JPEG block encoder: FDCT + exact reciprocal quantization + register-buffered
+/// Huffman/byte-stuffing writer emitting directly into `outBuf[outPos..outCap)`.
+/// `bwState`: `[0] = outPos`, `[1] = bitBuf`, `[2] = bitCount`.
+// SAFETY: caller guarantees `outBuf` has at least `outPos + 512` writable bytes (worst-case 1 block <= 416B),
+// `samples`/`zigzag`/`qtZigzag`/`qRecip`/`coeffs`/`qz`/`dctTmp` hold 64 `I64`s,
+// `dcCodes`/`dcLens` hold 12 `I64`s, `acCodes`/`acLens` hold 256 `I64`s, and `bwState` holds 3 `U64`s.
+unsafe fun JpegEncodeBlockFastPtr(
+	outBuf: *U8,
+	bwState: *U64,
+	samples: *I64,
+	cosTbl: *I64,
+	zigzag: *I64,
+	qtZigzag: *I64,
+	qRecip: *I64,
+	dcCodes: *I64,
+	dcLens: *I64,
+	acCodes: *I64,
+	acLens: *I64,
+	dcPred: I64,
+	coeffs: *I64,
+	qz: *I64,
+	dctTmp: *I64,
+) -> I64 {
+	unsafe {
+		JpegFdct8x8Ptr(samples, cosTbl, coeffs, dctTmp)
+
+		// Exact division-free quantization: for q in 1..255 and |val| <= 32768,
+		// `((|val| + (q >> 1)) * ceil(2^24 / q)) >> 24 == (|val| + q / 2) / q`.
+		var k: I64 = 0
+		var lastNz: I64 = 0
+		for k < 64 {
+			let val = *(coeffs + *(zigzag + k))
+			let q = *(qtZigzag + k)
+			let half = q >> 1
+			let rec = *(qRecip + k)
+			var qv: I64 = 0
+			if val >= 0 {
+				qv = if val <= 32768 {
+					((val + half) * rec) >> 24
+				} else {
+					(val + half) / q
+				}
+			} else {
+				let av = -val
+				qv = if av <= 32768 {
+					-(((av + half) * rec) >> 24)
+				} else {
+					-((av + half) / q)
+				}
+			}
+			let clamped = ClampI64(qv, -1023, 1023)
+			*(qz + k) = clamped
+			if k > 0 && clamped != 0 {
+				lastNz = k
+			}
+			k += 1
+		}
+
+		var outPos = *bwState as I64
+		var bitBuf = *(bwState + 1)
+		var bitCount = *(bwState + 2) as I64
+
+		// Encode DC differential.
+		let dc = *qz
+		let dcDiff = ClampI64(dc - dcPred, -2047, 2047)
+		let dcBits = JpegBitSizeFast(dcDiff)
+		let dcCode = *(dcCodes + dcBits) as U64
+		let dcLen = *(dcLens + dcBits)
+		bitBuf = (bitBuf << (dcLen as U64)) | (dcCode & (1u64 << (dcLen as U64)) - 1u64)
+		bitCount += dcLen
+		if dcBits > 0 {
+			let dcVal = (if dcDiff >= 0 {
+				dcDiff
+			} else {
+				dcDiff + ((1 << dcBits) - 1)
+			}) as U64
+			bitBuf = (bitBuf << (dcBits as U64)) | (dcVal & (1u64 << (dcBits as U64)) - 1u64)
+			bitCount += dcBits
+		}
+		for bitCount >= 8 {
+			bitCount -= 8
+			let b = ((bitBuf >> (bitCount as U64)) & 0xFFu64) as U8
+			*(outBuf + outPos) = b
+			outPos += 1
+			if b == 0xFFu8 {
+				*(outBuf + outPos) = 0x00u8
+				outPos += 1
+			}
+		}
+
+		// Encode AC coefficients up to `lastNz`.
+		var i: I64 = 1
+		var zeroRun: I64 = 0
+		for i <= lastNz {
+			let ac = *(qz + i)
+			if ac == 0 {
+				zeroRun += 1
+			} else {
+				for zeroRun >= 16 {
+					let zrlCode = *(acCodes + 0xF0) as U64
+					let zrlLen = *(acLens + 0xF0)
+					bitBuf = (bitBuf << (zrlLen as U64)) | (zrlCode & (1u64 << (zrlLen as U64)) - 1u64)
+					bitCount += zrlLen
+					for bitCount >= 8 {
+						bitCount -= 8
+						let b = ((bitBuf >> (bitCount as U64)) & 0xFFu64) as U8
+						*(outBuf + outPos) = b
+						outPos += 1
+						if b == 0xFFu8 {
+							*(outBuf + outPos) = 0x00u8
+							outPos += 1
+						}
+					}
+					zeroRun -= 16
+				}
+				let acBits = JpegBitSizeFast(ac)
+				let sym = (zeroRun << 4) | acBits
+				let acCode = *(acCodes + sym) as U64
+				let acLen = *(acLens + sym)
+				let acVal = (if ac >= 0 {
+					ac
+				} else {
+					ac + ((1 << acBits) - 1)
+				}) as U64
+				bitBuf = (bitBuf << (acLen as U64)) | (acCode & (1u64 << (acLen as U64)) - 1u64)
+				bitCount += acLen
+				bitBuf = (bitBuf << (acBits as U64)) | (acVal & (1u64 << (acBits as U64)) - 1u64)
+				bitCount += acBits
+				for bitCount >= 8 {
+					bitCount -= 8
+					let b = ((bitBuf >> (bitCount as U64)) & 0xFFu64) as U8
+					*(outBuf + outPos) = b
+					outPos += 1
+					if b == 0xFFu8 {
+						*(outBuf + outPos) = 0x00u8
+						outPos += 1
+					}
+				}
+				zeroRun = 0
+			}
+			i += 1
+		}
+
+		if lastNz < 63 {
+			let eobCode = *acCodes as U64
+			let eobLen = *acLens
+			bitBuf = (bitBuf << (eobLen as U64)) | (eobCode & (1u64 << (eobLen as U64)) - 1u64)
+			bitCount += eobLen
+			for bitCount >= 8 {
+				bitCount -= 8
+				let b = ((bitBuf >> (bitCount as U64)) & 0xFFu64) as U8
+				*(outBuf + outPos) = b
+				outPos += 1
+				if b == 0xFFu8 {
+					*(outBuf + outPos) = 0x00u8
+					outPos += 1
+				}
+			}
+		}
+
+		*bwState = outPos as U64
+		*(bwState + 1) = bitBuf
+		*(bwState + 2) = bitCount as U64
+		dc
+	}
+}
+
+/// `@NoGC` JPEG entropy block decoder + IDCT using a register-resident 56-bit-refill bit reader.
+/// `brState`: `[0] = pos`, `[1] = bitBuf`, `[2] = bitCount`, `[3] = marker`, `[4] = eof (0/1)`.
+/// Returns status code: `0` = ok (new DC written to `*outDc`),
+/// `1` = invalid Huffman code, `2` = invalid Huffman symbol index, `3` = invalid DC category,
+/// `4` = AC ZRL exceeds block boundary, `5` = AC run exceeds block boundary.
+// SAFETY: caller guarantees `data` holds `dataLen` bytes, `brState` holds 5 `U64`s,
+// Huffman table pointers match `BuildJpegHuffDec` sizes (`fastSym/fastLen`: 256, `min/max/valPtr`: 17, `vals`: `valsLen`),
+// and `qtable`/`zigzag`/`cosTbl`/`outBlock`/`coeffs`/`idctTmp` each hold 64 `I64`s.
+unsafe fun JpegDecodeBlockFastPtr(
+	data: *U8,
+	dataLen: I64,
+	brState: *U64,
+	dcFastSym: *I64,
+	dcFastLen: *I64,
+	dcMin: *I64,
+	dcMax: *I64,
+	dcValPtr: *I64,
+	dcVals: *I64,
+	dcValsLen: I64,
+	acFastSym: *I64,
+	acFastLen: *I64,
+	acMin: *I64,
+	acMax: *I64,
+	acValPtr: *I64,
+	acVals: *I64,
+	acValsLen: I64,
+	qtable: *I64,
+	zigzag: *I64,
+	cosTbl: *I64,
+	dcPred: I64,
+	outDc: *I64,
+	outBlock: *I64,
+	coeffs: *I64,
+	idctTmp: *I64,
+) -> I64 {
+	unsafe {
+		// Fast zero of 64 I64s (512 bytes) via U8x16 stores.
+		let z16 = simd.U8x16.Zero()
+		let cp = coeffs as *U8
+		var zi: I64 = 0
+		for zi < 512 {
+			z16.Store(cp + zi)
+			z16.Store(cp + zi + 16)
+			z16.Store(cp + zi + 32)
+			z16.Store(cp + zi + 48)
+			zi += 64
+		}
+
+		var pos = *brState as I64
+		var bitBuf = *(brState + 1)
+		var bitCount = *(brState + 2) as I64
+		var marker = *(brState + 3) as I64
+		var eof = *(brState + 4) != 0u64
+
+		// Refill up to 56 bits when below 24 bits.
+		if bitCount < 24 && marker == 0 && !eof {
+			for bitCount <= 56 && pos < dataLen {
+				let b = *(data + pos)
+				pos += 1
+				if b != 0xFFu8 {
+					bitBuf = (bitBuf << 8u64) | (b as U64)
+					bitCount += 8
+				} else {
+					var stuffed = false
+					for pos < dataLen {
+						let b2 = *(data + pos)
+						pos += 1
+						if b2 == 0x00u8 {
+							bitBuf = (bitBuf << 8u64) | 0xFFu64
+							bitCount += 8
+							stuffed = true
+							break
+						}
+						if b2 == 0xFFu8 {
+							continue
+						}
+						marker = b2 as I64
+						break
+					}
+					if !stuffed {
+						if marker == 0 {
+							eof = true
+						}
+						break
+					}
+				}
+			}
+			if pos >= dataLen && marker == 0 && bitCount <= 56 {
+				eof = true
+			}
+		}
+
+		// Decode DC Huffman symbol.
+		var dcSym: I64 = -1
+		if bitCount >= 8 {
+			let peek = ((bitBuf >> ((bitCount - 8) as U64)) & 0xFFu64) as I64
+			let fl = *(dcFastLen + peek)
+			if fl > 0 {
+				bitCount -= fl
+				dcSym = *(dcFastSym + peek)
+			}
+		}
+		if dcSym < 0 {
+			var code: I64 = 0
+			var bits: I64 = 1
+			for bits <= 16 {
+				var bit: I64 = 0
+				if bitCount > 0 {
+					bitCount -= 1
+					bit = ((bitBuf >> (bitCount as U64)) & 1u64) as I64
+				}
+				code = (code << 1) | bit
+				if code <= *(dcMax + bits) {
+					let idx = *(dcValPtr + bits) + (code - *(dcMin + bits))
+					if idx < 0 || idx >= dcValsLen {
+						*brState = pos as U64
+						*(brState + 1) = bitBuf
+						*(brState + 2) = bitCount as U64
+						*(brState + 3) = marker as U64
+						*(brState + 4) = if eof { 1u64 } else { 0u64 }
+						return 2
+					}
+					dcSym = *(dcVals + idx)
+					break
+				}
+				bits += 1
+			}
+			if dcSym < 0 {
+				*brState = pos as U64
+				*(brState + 1) = bitBuf
+				*(brState + 2) = bitCount as U64
+				*(brState + 3) = marker as U64
+				*(brState + 4) = if eof { 1u64 } else { 0u64 }
+				return 1
+			}
+		}
+		if dcSym > 15 {
+			*brState = pos as U64
+			*(brState + 1) = bitBuf
+			*(brState + 2) = bitCount as U64
+			*(brState + 3) = marker as U64
+			*(brState + 4) = if eof { 1u64 } else { 0u64 }
+			return 3
+		}
+
+		var dcDiff: I64 = 0
+		if dcSym > 0 {
+			if bitCount < dcSym && marker == 0 && !eof {
+				for bitCount <= 56 && pos < dataLen {
+					let b = *(data + pos)
+					pos += 1
+					if b != 0xFFu8 {
+						bitBuf = (bitBuf << 8u64) | (b as U64)
+						bitCount += 8
+					} else {
+						var stuffed = false
+						for pos < dataLen {
+							let b2 = *(data + pos)
+							pos += 1
+							if b2 == 0x00u8 {
+								bitBuf = (bitBuf << 8u64) | 0xFFu64
+								bitCount += 8
+								stuffed = true
+								break
+							}
+							if b2 == 0xFFu8 {
+								continue
+							}
+							marker = b2 as I64
+							break
+						}
+						if !stuffed {
+							if marker == 0 {
+								eof = true
+							}
+							break
+						}
+					}
+				}
+				if pos >= dataLen && marker == 0 && bitCount <= 56 {
+					eof = true
+				}
+			}
+			var rawBits: I64 = 0
+			if bitCount >= dcSym {
+				bitCount -= dcSym
+				rawBits = ((bitBuf >> (bitCount as U64)) & (1u64 << (dcSym as U64)) - 1u64) as I64
+			} else if bitCount > 0 {
+				let mask = (1u64 << (bitCount as U64)) - 1u64
+				rawBits = ((bitBuf & mask) << ((dcSym - bitCount) as U64)) as I64
+				bitCount = 0
+			}
+			dcDiff = JpegSignExtend(rawBits, dcSym)
+		}
+		let newDc = dcPred + dcDiff
+		*coeffs = newDc * *qtable
+
+		// Decode AC coefficients.
+		var k: I64 = 1
+		for k < 64 {
+			if bitCount < 24 && marker == 0 && !eof {
+				for bitCount <= 56 && pos < dataLen {
+					let b = *(data + pos)
+					pos += 1
+					if b != 0xFFu8 {
+						bitBuf = (bitBuf << 8u64) | (b as U64)
+						bitCount += 8
+					} else {
+						var stuffed = false
+						for pos < dataLen {
+							let b2 = *(data + pos)
+							pos += 1
+							if b2 == 0x00u8 {
+								bitBuf = (bitBuf << 8u64) | 0xFFu64
+								bitCount += 8
+								stuffed = true
+								break
+							}
+							if b2 == 0xFFu8 {
+								continue
+							}
+							marker = b2 as I64
+							break
+						}
+						if !stuffed {
+							if marker == 0 {
+								eof = true
+							}
+							break
+						}
+					}
+				}
+				if pos >= dataLen && marker == 0 && bitCount <= 56 {
+					eof = true
+				}
+			}
+
+			var rs: I64 = -1
+			if bitCount >= 8 {
+				let peek = ((bitBuf >> ((bitCount - 8) as U64)) & 0xFFu64) as I64
+				let fl = *(acFastLen + peek)
+				if fl > 0 {
+					bitCount -= fl
+					rs = *(acFastSym + peek)
+				}
+			}
+			if rs < 0 {
+				var code: I64 = 0
+				var bits: I64 = 1
+				for bits <= 16 {
+					var bit: I64 = 0
+					if bitCount > 0 {
+						bitCount -= 1
+						bit = ((bitBuf >> (bitCount as U64)) & 1u64) as I64
+					}
+					code = (code << 1) | bit
+					if code <= *(acMax + bits) {
+						let idx = *(acValPtr + bits) + (code - *(acMin + bits))
+						if idx < 0 || idx >= acValsLen {
+							*brState = pos as U64
+							*(brState + 1) = bitBuf
+							*(brState + 2) = bitCount as U64
+							*(brState + 3) = marker as U64
+							*(brState + 4) = if eof { 1u64 } else { 0u64 }
+							return 2
+						}
+						rs = *(acVals + idx)
+						break
+					}
+					bits += 1
+				}
+				if rs < 0 {
+					*brState = pos as U64
+					*(brState + 1) = bitBuf
+					*(brState + 2) = bitCount as U64
+					*(brState + 3) = marker as U64
+					*(brState + 4) = if eof { 1u64 } else { 0u64 }
+					return 1
+				}
+			}
+			if rs == 0x00 {
+				break
+			}
+			if rs == 0xF0 {
+				k += 16
+				if k > 64 {
+					*brState = pos as U64
+					*(brState + 1) = bitBuf
+					*(brState + 2) = bitCount as U64
+					*(brState + 3) = marker as U64
+					*(brState + 4) = if eof { 1u64 } else { 0u64 }
+					return 4
+				}
+				continue
+			}
+			let run = (rs >> 4) & 0x0F
+			let size = rs & 0x0F
+			k += run
+			if k >= 64 {
+				*brState = pos as U64
+				*(brState + 1) = bitBuf
+				*(brState + 2) = bitCount as U64
+				*(brState + 3) = marker as U64
+				*(brState + 4) = if eof { 1u64 } else { 0u64 }
+				return 5
+			}
+			var acVal: I64 = 0
+			if size > 0 {
+				if bitCount < size && marker == 0 && !eof {
+					for bitCount <= 56 && pos < dataLen {
+						let b = *(data + pos)
+						pos += 1
+						if b != 0xFFu8 {
+							bitBuf = (bitBuf << 8u64) | (b as U64)
+							bitCount += 8
+						} else {
+							var stuffed = false
+							for pos < dataLen {
+								let b2 = *(data + pos)
+								pos += 1
+								if b2 == 0x00u8 {
+									bitBuf = (bitBuf << 8u64) | 0xFFu64
+									bitCount += 8
+									stuffed = true
+									break
+								}
+								if b2 == 0xFFu8 {
+									continue
+								}
+								marker = b2 as I64
+								break
+							}
+							if !stuffed {
+								if marker == 0 {
+									eof = true
+								}
+								break
+							}
+						}
+					}
+					if pos >= dataLen && marker == 0 && bitCount <= 56 {
+						eof = true
+					}
+				}
+				var rawAc: I64 = 0
+				if bitCount >= size {
+					bitCount -= size
+					rawAc = ((bitBuf >> (bitCount as U64)) & (1u64 << (size as U64)) - 1u64) as I64
+				} else if bitCount > 0 {
+					let mask = (1u64 << (bitCount as U64)) - 1u64
+					rawAc = ((bitBuf & mask) << ((size - bitCount) as U64)) as I64
+					bitCount = 0
+				}
+				acVal = JpegSignExtend(rawAc, size)
+			}
+			*(coeffs + *(zigzag + k)) = acVal * *(qtable + k)
+			k += 1
+		}
+
+		*brState = pos as U64
+		*(brState + 1) = bitBuf
+		*(brState + 2) = bitCount as U64
+		*(brState + 3) = marker as U64
+		*(brState + 4) = if eof { 1u64 } else { 0u64 }
+		*outDc = newDc
+		JpegIdct8x8Ptr(coeffs, cosTbl, outBlock, idctTmp)
+		0
+	}
+}

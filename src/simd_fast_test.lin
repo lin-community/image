@@ -1,0 +1,304 @@
+//! Differential and edge-case tests for v0.2.6 SIMD / @NoGC pixel, bilinear,
+//! PNG adaptive filter, JPEG fast encode/decode, and WebP transform kernels.
+
+import std.testing
+
+@Test
+fun TestToGrayscaleSimdBitExactEdgeWidths(t: ^testing.Test) {
+	// Test non-multiple-of-4 widths and boundary RGB values (0, 1, 127, 128, 254, 255).
+	let widths: List[I64] = [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33]
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h: I64 = 5
+		let img = Image.New(w, h)
+		var y: I64 = 0
+		for y < h {
+			var x: I64 = 0
+			for x < w {
+				let r = (x * 53 + y * 97 + wi * 13 & 255) as U8
+				let g = (x * 131 + y * 29 + wi * 7 & 255) as U8
+				let b = (x * 17 + y * 211 + wi * 41 & 255) as U8
+				let a = (x * 71 + y * 19 + 5 & 255) as U8
+				img.SetPixel(x, y, Color.Rgba(r, g, b, a))
+				x += 1
+			}
+			y += 1
+		}
+		let gray = img.ToGrayscale()
+		y = 0
+		for y < h {
+			var x: I64 = 0
+			for x < w {
+				let off = (y * w + x) * 4
+				let r = img.pixels[off] as I64
+				let g = img.pixels[off + 1] as I64
+				let b = img.pixels[off + 2] as I64
+				let a = img.pixels[off + 3]
+				let expected = ((77 * r + 150 * g + 29 * b + 128) >> 8) as U8
+				t.Equal(gray.pixels[off], expected)
+				t.Equal(gray.pixels[off + 1], expected)
+				t.Equal(gray.pixels[off + 2], expected)
+				t.Equal(gray.pixels[off + 3], a)
+				x += 1
+			}
+			y += 1
+		}
+		wi += 1
+	}
+
+	// Exhaustive corner combinations of extreme channel values.
+	let vals: List[U8] = [0u8, 1u8, 2u8, 127u8, 128u8, 253u8, 254u8, 255u8]
+	let n = vals.Len()
+	let cube = Image.New(n * n * n, 1)
+	var idx: I64 = 0
+	var ir: I64 = 0
+	for ir < n {
+		var ig: I64 = 0
+		for ig < n {
+			var ib: I64 = 0
+			for ib < n {
+				cube.SetPixel(idx, 0, Color.Rgba(vals[ir], vals[ig], vals[ib], (idx * 37 & 255) as U8))
+				idx += 1
+				ib += 1
+			}
+			ig += 1
+		}
+		ir += 1
+	}
+	let gCube = cube.ToGrayscale()
+	var k: I64 = 0
+	for k < idx {
+		let off = k * 4
+		let r = cube.pixels[off] as I64
+		let g = cube.pixels[off + 1] as I64
+		let b = cube.pixels[off + 2] as I64
+		let expected = ((77 * r + 150 * g + 29 * b + 128) >> 8) as U8
+		t.Equal(gCube.pixels[off], expected)
+		t.Equal(gCube.pixels[off + 1], expected)
+		t.Equal(gCube.pixels[off + 2], expected)
+		t.Equal(gCube.pixels[off + 3], cube.pixels[off + 3])
+		k += 1
+	}
+}
+
+@Test
+fun TestResizeBilinearPlanarSimdParityAndEdges(t: ^testing.Test) {
+	// Verify planar F32x4 bilinear resize matches floating-point reference within <= 1 LSB
+	// across upscaling, downscaling, and odd widths/heights.
+	let src = Image.New(13, 9)
+	var y: I64 = 0
+	for y < 9 {
+		var x: I64 = 0
+		for x < 13 {
+			src.SetPixel(x, y, Color.Rgba(
+				(x * 19 + y * 7 & 255) as U8,
+				(y * 27 + x * 5 & 255) as U8,
+				(x * y * 3 & 255) as U8,
+				(200 + x * 4 & 255) as U8,
+			))
+			x += 1
+		}
+		y += 1
+	}
+	let sizes: List[List[I64]] = [[1, 1], [3, 5], [7, 4], [13, 9], [25, 19], [31, 23]]
+	var si: I64 = 0
+	for si < sizes.Len() {
+		let nw = sizes[si][0]
+		let nh = sizes[si][1]
+		let dst = match src.ResizeBilinear(nw, nh) {
+			.Ok(im) => im
+			.Err(e) => {
+				t.Fail("ResizeBilinear ${nw}x${nh} failed: ${e}")
+				return
+			}
+		}
+		t.Equal(dst.width, nw)
+		t.Equal(dst.height, nh)
+		let maxX16 = (src.width - 1) * 65536
+		let maxY16 = (src.height - 1) * 65536
+		var dy: I64 = 0
+		for dy < nh {
+			var sy16: I64 = 0
+			if src.height > 1 && nh > 1 {
+				sy16 = ClampI64((2 * dy + 1) * src.height * 32768 / nh - 32768, 0, maxY16)
+			}
+			let y0 = sy16 >> 16
+			let y1 = if y0 + 1 < src.height { y0 + 1 } else { y0 }
+			let fy = (sy16 & 0xFFFF) as F64 / 65536.0
+			var dx: I64 = 0
+			for dx < nw {
+				var sx16: I64 = 0
+				if src.width > 1 && nw > 1 {
+					sx16 = ClampI64((2 * dx + 1) * src.width * 32768 / nw - 32768, 0, maxX16)
+				}
+				let x0 = sx16 >> 16
+				let x1 = if x0 + 1 < src.width { x0 + 1 } else { x0 }
+				let fx = (sx16 & 0xFFFF) as F64 / 65536.0
+				let dOff = (dy * nw + dx) * 4
+				var ch: I64 = 0
+				for ch < 4 {
+					let c00 = src.pixels[(y0 * src.width + x0) * 4 + ch] as F64
+					let c10 = src.pixels[(y0 * src.width + x1) * 4 + ch] as F64
+					let c01 = src.pixels[(y1 * src.width + x0) * 4 + ch] as F64
+					let c11 = src.pixels[(y1 * src.width + x1) * 4 + ch] as F64
+					let top = c00 + (c10 - c00) * fx
+					let bot = c01 + (c11 - c01) * fx
+					let refVal = (top + (bot - top) * fy + 0.5) as I64
+					let got = dst.pixels[dOff + ch] as I64
+					t.Assert(AbsI64(got - refVal) <= 1, "ResizeBilinear channel diff > 1")
+					ch += 1
+				}
+				dx += 1
+			}
+			dy += 1
+		}
+		si += 1
+	}
+}
+
+@Test
+fun TestFlipHorizontalFastEdgeWidths(t: ^testing.Test) {
+	let widths: List[I64] = [1, 2, 3, 4, 5, 7, 8, 15, 17]
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h: I64 = 3
+		let img = Image.New(w, h)
+		var y: I64 = 0
+		for y < h {
+			var x: I64 = 0
+			for x < w {
+				img.SetPixel(
+					x,
+					y,
+					Color.Rgba((x * 11 & 255) as U8, (y * 55 & 255) as U8, (x + y & 255) as U8, (255 - x) as U8),
+				)
+				x += 1
+			}
+			y += 1
+		}
+		let flipped = img.FlipHorizontal()
+		y = 0
+		for y < h {
+			var x: I64 = 0
+			for x < w {
+				let a = img.GetPixel(w - 1 - x, y)
+				let b = flipped.GetPixel(x, y)
+				match a {
+					.Some(ca) => match b {
+						.Some(cb) => t.Assert(ca.Equals(cb), "FlipHorizontal pixel mismatch")
+						.None => t.Fail("missing flipped pixel in FlipHorizontal")
+					}
+					.None => t.Fail("missing source pixel in FlipHorizontal")
+				}
+				x += 1
+			}
+			y += 1
+		}
+		wi += 1
+	}
+}
+
+@Test
+fun TestCodecFastPathsRoundTripOddDimensions(t: ^testing.Test) {
+	// Odd non-MCU-aligned 37x29 image exercises edge clamping in JPEG, PNG adaptive filtering, and WebP SIMD transforms.
+	let w: I64 = 37
+	let h: I64 = 29
+	let img = Image.New(w, h)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			img.SetPixel(
+				x,
+				y,
+				Color.Rgba(
+					(x * 7 + y * 3 & 255) as U8,
+					(y * 9 + x * 2 & 255) as U8,
+					((x * 5 ^ y * 11) & 255) as U8,
+					255u8,
+				),
+			)
+			x += 1
+		}
+		y += 1
+	}
+
+	// PNG lossless bit-exact round-trip
+	let pngBytes = match EncodePng(img) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodePng failed: ${e}")
+			return
+		}
+	}
+	let pngDec = match DecodePng(pngBytes) {
+		.Ok(im) => im
+		.Err(e) => {
+			t.Fail("DecodePng failed: ${e}")
+			return
+		}
+	}
+	t.Equal(pngDec.width, w)
+	t.Equal(pngDec.height, h)
+	t.Equal(pngDec.pixels.Len(), img.pixels.Len())
+	var i: I64 = 0
+	for i < img.pixels.Len() {
+		t.Equal(pngDec.pixels[i], img.pixels[i])
+		i += 1
+	}
+
+	// WebP lossless bit-exact round-trip
+	let webpBytes = match EncodeWebpLossless(img) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodeWebpLossless failed: ${e}")
+			return
+		}
+	}
+	let webpDec = match DecodeWebp(webpBytes) {
+		.Ok(im) => im
+		.Err(e) => {
+			t.Fail("DecodeWebp failed: ${e}")
+			return
+		}
+	}
+	t.Equal(webpDec.width, w)
+	t.Equal(webpDec.height, h)
+	i = 0
+	for i < img.pixels.Len() {
+		t.Equal(webpDec.pixels[i], img.pixels[i])
+		i += 1
+	}
+
+	// JPEG high-quality round-trip (non-MCU-aligned 37x29 exercises clipped MCU extract & paint)
+	let jpgBytes = match EncodeJpeg(img, 95) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodeJpeg failed: ${e}")
+			return
+		}
+	}
+	let jpgDec = match DecodeJpeg(jpgBytes) {
+		.Ok(im) => im
+		.Err(e) => {
+			t.Fail("DecodeJpeg failed: ${e}")
+			return
+		}
+	}
+	t.Equal(jpgDec.width, w)
+	t.Equal(jpgDec.height, h)
+	var sumErr: I64 = 0
+	var p: I64 = 0
+	for p < w * h {
+		let off = p * 4
+		sumErr += AbsI64(jpgDec.pixels[off] as I64 - img.pixels[off] as I64)
+		sumErr += AbsI64(jpgDec.pixels[off + 1] as I64 - img.pixels[off + 1] as I64)
+		sumErr += AbsI64(jpgDec.pixels[off + 2] as I64 - img.pixels[off + 2] as I64)
+		t.Equal(jpgDec.pixels[off + 3], 255u8)
+		p += 1
+	}
+	// Mean absolute channel error at q=95 should stay very small (< 8).
+	t.Assert(sumErr / (w * h * 3) < 8, "JPEG q=95 mean channel error too high")
+}

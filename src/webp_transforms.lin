@@ -152,16 +152,7 @@ fun Vp8lApplyInverseColor(
 // SAFETY: caller guarantees `pixels` holds at least `count` valid `U32` elements.
 unsafe fun Vp8lApplyInverseSubtractGreenPtr(pixels: *U32, count: I64) {
 	unsafe {
-		var i: I64 = 0
-		for i < count {
-			let p = *(pixels + i)
-			let a = ((p >> (24 as U32)) & (0xFF as U32)) as I64
-			let r = ((p >> (16 as U32)) & (0xFF as U32)) as I64
-			let g = ((p >> (8 as U32)) & (0xFF as U32)) as I64
-			let b = (p & (0xFF as U32)) as I64
-			*(pixels + i) = Vp8lPackArgb(a, r + g & 0xFF, g, b + g & 0xFF)
-			i += 1
-		}
+		Vp8lApplyInverseSubtractGreenSimdPtr(pixels, count)
 	}
 }
 
@@ -247,16 +238,7 @@ fun Vp8lApplyInverseColorIndexing(
 // SAFETY: caller guarantees `out` holds `count * 4` bytes and `argb` holds `count` `U32` elements.
 unsafe fun Vp8lArgbToRgbaPtr(out: *U8, argb: *U32, count: I64) {
 	unsafe {
-		var i: I64 = 0
-		for i < count {
-			let p = *(argb + i)
-			let off = i * 4
-			*(out + off) = ((p >> (16 as U32)) & (0xFF as U32)) as U8
-			*(out + off + 1) = ((p >> (8 as U32)) & (0xFF as U32)) as U8
-			*(out + off + 2) = (p & (0xFF as U32)) as U8
-			*(out + off + 3) = ((p >> (24 as U32)) & (0xFF as U32)) as U8
-			i += 1
-		}
+		Vp8lArgbToRgbaSimdPtr(out, argb, count)
 	}
 }
 

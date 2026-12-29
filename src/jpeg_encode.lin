@@ -24,67 +24,15 @@ fun JpegStdEncTablesGet() -> JpegStdEncTables {
 	}
 }
 
-struct JpegBitWriter {
-	out: List[U8]
-	bitBuf: I64
-	bitCount: I64
-}
-
-fun JpegBitWriterNew(out: List[U8]) -> ^JpegBitWriter {
-	box JpegBitWriter{ out: out; bitBuf: 0; bitCount: 0 }
-}
-
-fun JpegBwEmitByte(bw: ^JpegBitWriter, b: I64) {
-	let byteVal = b & 0xFF
-	bw.out.Push(byteVal as U8)
-	if byteVal == 0xFF {
-		bw.out.Push(0x00 as U8)
+fun JpegBuildQuantRecip(qtZigzag: List[I64]) -> List[I64] {
+	let rec = AllocZeroI64(64)
+	var k: I64 = 0
+	for k < 64 {
+		let q = qtZigzag[k]
+		rec[k] = ((1 << 24) + q - 1) / q
+		k += 1
 	}
-}
-
-fun JpegBwWriteBits(bw: ^JpegBitWriter, code: I64, nbits: I64) {
-	if nbits <= 0 {
-		return
-	}
-	bw.bitBuf = (bw.bitBuf << nbits) | (code & (1 << nbits) - 1)
-	bw.bitCount += nbits
-	for bw.bitCount >= 8 {
-		bw.bitCount -= 8
-		JpegBwEmitByte(bw, (bw.bitBuf >> bw.bitCount) & 0xFF)
-	}
-}
-
-fun JpegBwFlush(bw: ^JpegBitWriter) {
-	if bw.bitCount > 0 {
-		let padBits = 8 - bw.bitCount
-		let padMask = (1 << padBits) - 1
-		let finalByte = ((bw.bitBuf << padBits) | padMask) & 0xFF
-		JpegBwEmitByte(bw, finalByte)
-		bw.bitBuf = 0
-		bw.bitCount = 0
-	}
-}
-
-fun JpegBitSize(v: I64) -> I64 {
-	let av = AbsI64(v)
-	var bits: I64 = 0
-	var x = av
-	for x > 0 {
-		bits += 1
-		x = x >> 1
-	}
-	bits
-}
-
-fun JpegEncodeSignedVal(bw: ^JpegBitWriter, v: I64, bits: I64) {
-	if bits <= 0 {
-		return
-	}
-	if v >= 0 {
-		JpegBwWriteBits(bw, v, bits)
-	} else {
-		JpegBwWriteBits(bw, v + ((1 << bits) - 1), bits)
-	}
+	rec
 }
 
 fun JpegScaleQuantTable(baseNatural: Slice[I64], zigzag: Slice[I64], quality: I64) -> List[I64] {
@@ -99,15 +47,6 @@ fun JpegScaleQuantTable(baseNatural: Slice[I64], zigzag: Slice[I64], quality: I6
 		k += 1
 	}
 	out
-}
-
-fun JpegQuantizeDiv(val: I64, q: I64) -> I64 {
-	let half = q / 2
-	if val >= 0 {
-		(val + half) / q
-	} else {
-		-((-val + half) / q)
-	}
 }
 
 fun JpegEmitDqt(out: List[U8], tableId: I64, qtZigzag: List[I64]) {
@@ -137,68 +76,6 @@ fun JpegEmitDht(out: List[U8], tcTh: I64, bits: Slice[I64], vals: Slice[I64]) {
 		out.Push(vals[j] as U8)
 		j += 1
 	}
-}
-
-fun JpegEncodeBlock(
-	bw: ^JpegBitWriter,
-	samples: List[I64],
-	cosTbl: Slice[I64],
-	zigzag: Slice[I64],
-	qtZigzag: List[I64],
-	dcEnc: JpegHuffEnc,
-	acEnc: JpegHuffEnc,
-	dcPred: I64,
-	coeffs: List[I64],
-	qz: List[I64],
-	dctTmp: List[I64],
-) -> I64 {
-	JpegFdct8x8(samples, cosTbl, coeffs, dctTmp)
-
-	var k: I64 = 0
-	for k < 64 {
-		qz[k] = JpegQuantizeDiv(coeffs[zigzag[k]], qtZigzag[k])
-		k += 1
-	}
-
-	// Encode DC differential.
-	let dc = ClampI64(qz[0], -1023, 1023)
-	let dcDiff = ClampI64(dc - dcPred, -2047, 2047)
-	let dcBits = JpegBitSize(dcDiff)
-	JpegBwWriteBits(bw, dcEnc.codes[dcBits], dcEnc.lens[dcBits])
-	JpegEncodeSignedVal(bw, dcDiff, dcBits)
-
-	// Find last non-zero AC coefficient.
-	var lastNz: I64 = 63
-	for lastNz > 0 && ClampI64(qz[lastNz], -1023, 1023) == 0 {
-		lastNz -= 1
-	}
-
-	var i: I64 = 1
-	var zeroRun: I64 = 0
-	for i <= lastNz {
-		let ac = ClampI64(qz[i], -1023, 1023)
-		if ac == 0 {
-			zeroRun += 1
-		} else {
-			for zeroRun >= 16 {
-				JpegBwWriteBits(bw, acEnc.codes[0xF0], acEnc.lens[0xF0])
-				zeroRun -= 16
-			}
-			let acBits = JpegBitSize(ac)
-			let sym = (zeroRun << 4) | acBits
-			JpegBwWriteBits(bw, acEnc.codes[sym], acEnc.lens[sym])
-			JpegEncodeSignedVal(bw, ac, acBits)
-			zeroRun = 0
-		}
-		i += 1
-	}
-
-	if lastNz < 63 {
-		// EOB (0x00).
-		JpegBwWriteBits(bw, acEnc.codes[0x00], acEnc.lens[0x00])
-	}
-
-	dc
 }
 
 /// Conservative preallocation (`~3 bytes/pixel + JPEG header`) capped at 64 MiB.
@@ -305,76 +182,151 @@ pub fun EncodeJpeg(img: Image, quality: I64) -> Result[List[U8], String] {
 	out.Push(63 as U8) // Se
 	out.Push(0 as U8) // AhAl
 
-	let bw = JpegBitWriterNew(out)
+	let qRecipLuma = JpegBuildQuantRecip(qtLuma)
+	let qRecipChroma = JpegBuildQuantRecip(qtChroma)
 	let yBlk = AllocZeroI64(64)
 	let cbBlk = AllocZeroI64(64)
 	let crBlk = AllocZeroI64(64)
 	let dctCoeffs = AllocZeroI64(64)
 	let dctQuant = AllocZeroI64(64)
 	let dctTmp = AllocZeroI64(64)
+	let bwState: List[U64] = [out.Len() as U64, 0u64, 0u64]
 	var dcY: I64 = 0
 	var dcCb: I64 = 0
 	var dcCr: I64 = 0
 
+	// Ensure at least 1536 bytes of headroom per MCU (worst-case 3 blocks = 1248B with 100% 0xFF stuffing).
+	out.Reserve(1536)
+	let srcPixels = img.pixels
+	let dcLumaCodes = dcLumaEnc.codes
+	let dcLumaLens = dcLumaEnc.lens
+	let acLumaCodes = acLumaEnc.codes
+	let acLumaLens = acLumaEnc.lens
+	let dcChromaCodes = dcChromaEnc.codes
+	let dcChromaLens = dcChromaEnc.lens
+	let acChromaCodes = acChromaEnc.codes
+	let acChromaLens = acChromaEnc.lens
+
 	var by: I64 = 0
+	var bx: I64 = 0
 	for by < img.height {
-		var bx: I64 = 0
-		for bx < img.width {
-			var py: I64 = 0
-			for py < 8 {
-				let sy = MinI64(by + py, img.height - 1)
-				let rowOff = sy * img.width
-				var px: I64 = 0
-				for px < 8 {
-					let sx = MinI64(bx + px, img.width - 1)
-					let idx = (rowOff + sx) * 4
-					let r = img.pixels[idx] as I64
-					let g = img.pixels[idx + 1] as I64
-					let b = img.pixels[idx + 2] as I64
-					let yv = ClampI64(((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128, -128, 127)
-					let cbv = ClampI64((-11056 * r - 21712 * g + 32768 * b + 32768) >> 16, -128, 127)
-					let crv = ClampI64((32768 * r - 27440 * g - 5328 * b + 32768) >> 16, -128, 127)
-					let bi = py * 8 + px
-					yBlk[bi] = yv
-					cbBlk[bi] = cbv
-					crBlk[bi] = crv
-					px += 1
-				}
-				py += 1
-			}
-			dcY = JpegEncodeBlock(bw, yBlk, cosTbl, zigzag, qtLuma, dcLumaEnc, acLumaEnc, dcY, dctCoeffs, dctQuant, dctTmp)
-			dcCb = JpegEncodeBlock(
-				bw,
-				cbBlk,
-				cosTbl,
-				zigzag,
-				qtChroma,
-				dcChromaEnc,
-				acChromaEnc,
-				dcCb,
-				dctCoeffs,
-				dctQuant,
-				dctTmp,
-			)
-			dcCr = JpegEncodeBlock(
-				bw,
-				crBlk,
-				cosTbl,
-				zigzag,
-				qtChroma,
-				dcChromaEnc,
-				acChromaEnc,
-				dcCr,
-				dctCoeffs,
-				dctQuant,
-				dctTmp,
-			)
-			bx += 8
+		let curPos = bwState[0] as I64
+		if curPos + 1536 > out.Cap() {
+			// SAFETY: `curPos` is the exact count of written bytes inside `out`.
+			unsafe out.SetLen(curPos)
+			out.Reserve(MaxI64(1536, curPos / 2))
 		}
-		by += 8
+		let outCap = out.Cap()
+		// SAFETY: `outCap == out.Cap()`; the inner loop bounds writes strictly within `[0, outCap)` and restores `SetLen(bwState[0])`.
+		unsafe out.SetLen(outCap)
+		fixed (out, bwState, srcPixels, yBlk, cbBlk, crBlk, dctCoeffs, dctQuant, dctTmp, cosTbl, zigzag, qtLuma, qtChroma, qRecipLuma, qRecipChroma, dcLumaCodes, dcLumaLens, acLumaCodes, acLumaLens, dcChromaCodes, dcChromaLens, acChromaCodes, acChromaLens) {
+			// SAFETY: all buffers are pinned by `fixed`; `outPtr` has at least 1536 bytes of headroom per MCU.
+			unsafe {
+				let outPtr = out.AsPtr()
+				let bwPtr = bwState.AsPtr()
+				let srcPtr = srcPixels.AsPtr()
+				let yPtr = yBlk.AsPtr()
+				let cbPtr = cbBlk.AsPtr()
+				let crPtr = crBlk.AsPtr()
+				let coeffsPtr = dctCoeffs.AsPtr()
+				let quantPtr = dctQuant.AsPtr()
+				let tmpPtr = dctTmp.AsPtr()
+				let cosPtr = cosTbl.AsPtr()
+				let zzPtr = zigzag.AsPtr()
+				let qtLPtr = qtLuma.AsPtr()
+				let qtCPtr = qtChroma.AsPtr()
+				let recLPtr = qRecipLuma.AsPtr()
+				let recCPtr = qRecipChroma.AsPtr()
+				let dcLC = dcLumaCodes.AsPtr()
+				let dcLL = dcLumaLens.AsPtr()
+				let acLC = acLumaCodes.AsPtr()
+				let acLL = acLumaLens.AsPtr()
+				let dcCC = dcChromaCodes.AsPtr()
+				let dcCL = dcChromaLens.AsPtr()
+				let acCC = acChromaCodes.AsPtr()
+				let acCL = acChromaLens.AsPtr()
+				for by < img.height {
+					for bx < img.width {
+						if *bwPtr as I64 + 1536 > outCap {
+							break
+						}
+						JpegExtractMcuRgbToYCbCrPtr(srcPtr, img.width, img.height, bx, by, yPtr, cbPtr, crPtr)
+						dcY = JpegEncodeBlockFastPtr(
+							outPtr,
+							bwPtr,
+							yPtr,
+							cosPtr,
+							zzPtr,
+							qtLPtr,
+							recLPtr,
+							dcLC,
+							dcLL,
+							acLC,
+							acLL,
+							dcY,
+							coeffsPtr,
+							quantPtr,
+							tmpPtr,
+						)
+						dcCb = JpegEncodeBlockFastPtr(
+							outPtr,
+							bwPtr,
+							cbPtr,
+							cosPtr,
+							zzPtr,
+							qtCPtr,
+							recCPtr,
+							dcCC,
+							dcCL,
+							acCC,
+							acCL,
+							dcCb,
+							coeffsPtr,
+							quantPtr,
+							tmpPtr,
+						)
+						dcCr = JpegEncodeBlockFastPtr(
+							outPtr,
+							bwPtr,
+							crPtr,
+							cosPtr,
+							zzPtr,
+							qtCPtr,
+							recCPtr,
+							dcCC,
+							dcCL,
+							acCC,
+							acCL,
+							dcCr,
+							coeffsPtr,
+							quantPtr,
+							tmpPtr,
+						)
+						bx += 8
+					}
+					if bx < img.width {
+						break
+					}
+					bx = 0
+					by += 8
+				}
+			}
+		}
+		// SAFETY: `bwState[0]` is the exact count of bytes written into `out`.
+		unsafe out.SetLen(bwState[0] as I64)
 	}
 
-	JpegBwFlush(bw)
+	// Flush remaining buffered bits (pad with 1-bits and byte-stuff 0xFF).
+	let remBits = bwState[2] as I64
+	if remBits > 0 {
+		let padBits = 8 - remBits
+		let padMask = (1u64 << (padBits as U64)) - 1u64
+		let finalByte = (((bwState[1] << (padBits as U64)) | padMask) & 0xFFu64) as U8
+		out.Push(finalByte)
+		if finalByte == 0xFFu8 {
+			out.Push(0x00u8)
+		}
+	}
 
 	// EOI
 	out.Push(0xFF as U8)
