@@ -102,11 +102,9 @@ pub fun ResizeNearest(img: Image, newWidth: I64, newHeight: I64) -> Result[Image
 	if img.width <= 0 || img.height <= 0 {
 		return .Err("image: source image has empty dimensions")
 	}
-	if newWidth <= 0 || newHeight <= 0 {
-		return .Err("image: target dimensions must be positive (got ${newWidth}x${newHeight})")
-	}
-	if newWidth > MAX_IMAGE_DIMENSION || newHeight > MAX_IMAGE_DIMENSION || newWidth * newHeight > MAX_IMAGE_PIXELS {
-		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
+	match ValidateImageDimensions(newWidth, newHeight) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
 	}
 	// Precompute horizontal source columns once; reused for every destination row.
 	let srcXMap: List[I64] = List[I64].WithCapacity(newWidth)
@@ -132,11 +130,9 @@ pub fun ResizeBilinear(img: Image, newWidth: I64, newHeight: I64) -> Result[Imag
 	if img.width <= 0 || img.height <= 0 {
 		return .Err("image: source image has empty dimensions")
 	}
-	if newWidth <= 0 || newHeight <= 0 {
-		return .Err("image: target dimensions must be positive (got ${newWidth}x${newHeight})")
-	}
-	if newWidth > MAX_IMAGE_DIMENSION || newHeight > MAX_IMAGE_DIMENSION || newWidth * newHeight > MAX_IMAGE_PIXELS {
-		return .Err("image: target dimensions ${newWidth}x${newHeight} exceed maximum")
+	match ValidateImageDimensions(newWidth, newHeight) {
+		.Ok(_) => {}
+		.Err(e) => return .Err(e)
 	}
 	let maxX16 = (img.width - 1) * 65536
 	let src = img.pixels
@@ -546,17 +542,17 @@ fun AllocZeroU32(n: I64) -> List[U32] {
 	out
 }
 
-fun ReadU16BE(data: List[U8], off: I64) -> I64 {
+fun ReadU16BE(data: List[U8], off: I64) -> Result[I64, String] {
 	match bits.ReadU16BE(data.AsSlice(), off) {
-		.Some(v) => v as I64
-		.None => panic "image: 16-bit big-endian read out of bounds"
+		.Some(v) => .Ok(v as I64)
+		.None => .Err("image: 16-bit big-endian read out of bounds at offset ${off}")
 	}
 }
 
-fun ReadU32LE(data: List[U8], off: I64) -> I64 {
+fun ReadU32LE(data: List[U8], off: I64) -> Result[I64, String] {
 	match bits.ReadU32LE(data.AsSlice(), off) {
-		.Some(v) => v as I64
-		.None => panic "image: 32-bit little-endian read out of bounds"
+		.Some(v) => .Ok(v as I64)
+		.None => .Err("image: 32-bit little-endian read out of bounds at offset ${off}")
 	}
 }
 

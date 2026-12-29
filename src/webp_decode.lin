@@ -232,9 +232,7 @@ fun DecodeVp8lBitstream(data: List[U8], start: I64, end: I64) -> Result[Image, S
 	if version != 0 {
 		return .Err("webp: unsupported VP8L version ${version} (expected 0)")
 	}
-	if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION || width * height > MAX_IMAGE_PIXELS {
-		return .Err("webp: image dimensions ${width}x${height} exceed decoder limit")
-	}
+	_ = try ValidateImageDimensions(width, height)
 
 	let mapX = VP8L_DIST_MAP_X
 	let mapY = VP8L_DIST_MAP_Y
@@ -380,7 +378,7 @@ pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
 	if !MatchFourCC(data, 8, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8) {
 		return .Err("webp: missing WEBP FourCC")
 	}
-	let riffSize = ReadU32LE(data, 4)
+	let riffSize = try ReadU32LE(data, 4)
 	if riffSize < 4 || 8 + riffSize > n {
 		return .Err("webp: invalid or truncated RIFF size ${riffSize} (file length ${n})")
 	}
@@ -388,7 +386,7 @@ pub fun DecodeWebp(data: List[U8]) -> Result[Image, String] {
 
 	var pos: I64 = 12
 	for pos + 8 <= riffEnd {
-		let chunkSize = ReadU32LE(data, pos + 4)
+		let chunkSize = try ReadU32LE(data, pos + 4)
 		let payloadStart = pos + 8
 		let payloadEnd = payloadStart + chunkSize
 		if chunkSize < 0 || payloadEnd > riffEnd {

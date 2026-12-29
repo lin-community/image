@@ -959,11 +959,11 @@ fun TestWebpUnsupportedErrorsAndLargeLosslessRoundTrip(t: ^testing.Test) {
 	t.Assert(MatchFourCC(enc, 0, 0x52 as U8, 0x49 as U8, 0x46 as U8, 0x46 as U8))
 	t.Assert(MatchFourCC(enc, 8, 0x57 as U8, 0x45 as U8, 0x42 as U8, 0x50 as U8))
 	t.Assert(MatchFourCC(enc, 12, 0x56 as U8, 0x50 as U8, 0x38 as U8, 0x4C as U8))
-	t.Equal(ReadU32LE(enc, 4), enc.Len() - 8)
-	let payloadLen = ReadU32LE(enc, 16)
+	t.Equal(MustOk(t, ReadU32LE(enc, 4), "RIFF size", -1), enc.Len() - 8)
+	let payloadLen = MustOk(t, ReadU32LE(enc, 16), "VP8L payload size", -1)
 	let pad = payloadLen & 1
 	t.Equal(enc.Len(), 20 + payloadLen + pad)
-	t.Equal(ReadU32LE(enc, 4), 4 + 8 + payloadLen + pad)
+	t.Equal(MustOk(t, ReadU32LE(enc, 4), "RIFF size match", -1), 4 + 8 + payloadLen + pad)
 	if pad == 1 {
 		t.Equal(enc[enc.Len() - 1], 0 as U8)
 	}
@@ -975,8 +975,8 @@ fun TestWebpUnsupportedErrorsAndLargeLosslessRoundTrip(t: ^testing.Test) {
 		"EncodeWebp 1x1 layout",
 		[],
 	)
-	t.Equal(ReadU32LE(oneEnc, 4), oneEnc.Len() - 8)
-	let onePayloadLen = ReadU32LE(oneEnc, 16)
+	t.Equal(MustOk(t, ReadU32LE(oneEnc, 4), "1x1 RIFF size", -1), oneEnc.Len() - 8)
+	let onePayloadLen = MustOk(t, ReadU32LE(oneEnc, 16), "1x1 VP8L payload size", -1)
 	let onePad = onePayloadLen & 1
 	t.Equal(oneEnc.Len(), 20 + onePayloadLen + onePad)
 	if onePad == 1 {
@@ -1499,4 +1499,33 @@ fun TestCodecScratchReuseDeterministicRoundtrip(t: ^testing.Test) {
 		AssertImagesExact(t, decW2, img)
 		si += 2
 	}
+}
+
+@Test
+fun TestCheckedBinaryReadersAndMalformedBounds(t: ^testing.Test) {
+	let tiny: List[U8] = [0x12u8, 0x34u8, 0x56u8]
+	t.Equal(MustOk(t, ReadU16BE(tiny, 0), "ReadU16BE valid", -1), 0x1234)
+	AssertIsErr(t, ReadU16BE(tiny, -1), "ReadU16BE negative offset")
+	AssertIsErr(t, ReadU16BE(tiny, 2), "ReadU16BE OOB offset")
+	AssertIsErr(t, ReadU32LE(tiny, 0), "ReadU32LE short buffer")
+	AssertIsErr(t, ReadU32LE(tiny, -1), "ReadU32LE negative offset")
+
+	// Dimension overflow check via ValidateImageDimensions (large product within I64, and extreme I64_MAX).
+	AssertIsErr(t, ValidateImageDimensions(0, 10), "zero width")
+	AssertIsErr(t, ValidateImageDimensions(10, -5), "negative height")
+	AssertIsErr(t, ValidateImageDimensions(MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), "exceeds MAX_IMAGE_PIXELS")
+	AssertIsErr(t, ValidateImageDimensions(1000000000, 1000000000), "extreme dimensions")
+
+	// Malformed truncated JPEG SOF0 header and WebP chunk headers must return Err without panic.
+	let badJpeg: List[U8] = [
+		0xFFu8, 0xD8u8, 0xFFu8, 0xC0u8, 0x00u8, 0x08u8, 0x08u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+		0x01u8,
+	]
+	AssertIsErr(t, DecodeJpeg(badJpeg), "JPEG oversized 65535x65535 SOF0")
+
+	let badWebp: List[U8] = [
+		0x52u8, 0x49u8, 0x46u8, 0x46u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x57u8, 0x45u8, 0x42u8,
+		0x50u8, 0x56u8, 0x50u8, 0x38u8, 0x4Cu8,
+	]
+	AssertIsErr(t, DecodeWebp(badWebp), "WebP oversized RIFF length")
 }

@@ -21,8 +21,7 @@ fun ConcurrentTestImage(w: I64, h: I64, seed: I64) -> Image {
 
 @Test
 fun TestJpegStaticTablesConcurrentEncodeDecode(t: ^testing.Test) {
-	// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-054 (8 workers avoids a race-detector false positive across sequential spawn-heavy tests).
-	let workers: I64 = 8
+	let workers: I64 = 16
 	let tasks: List[Task[I64]] = []
 	var i: I64 = 0
 	for i < workers {
@@ -61,8 +60,7 @@ fun TestJpegStaticTablesConcurrentEncodeDecode(t: ^testing.Test) {
 
 @Test
 fun TestWebpStaticTablesConcurrentEncodeDecode(t: ^testing.Test) {
-	// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-054 (8 workers avoids a race-detector false positive across sequential spawn-heavy tests).
-	let workers: I64 = 8
+	let workers: I64 = 16
 	let tasks: List[Task[I64]] = []
 	var i: I64 = 0
 	for i < workers {
