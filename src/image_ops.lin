@@ -311,6 +311,7 @@ unsafe fun ResizeBilinearPtr(
 	rowB: *F32,
 	gatherBuf: *I32,
 ) {
+	// SAFETY: pointer bounds and buffer sizes are guaranteed by the enclosing unsafe fun contract.
 	unsafe {
 		let maxY16 = (srcH - 1) * 65536
 		let srcStride = srcW * 4

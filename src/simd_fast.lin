@@ -75,6 +75,7 @@ unsafe fun BilinearHorizontalRowPlanarF32Ptr(
 	fxPtr: *F32,
 	gatherBuf: *I32,
 ) {
+	// SAFETY: pointer bounds and buffer sizes are guaranteed by the enclosing unsafe fun contract.
 	unsafe {
 		let dstR = dstRow
 		let dstG = dstRow + newW
@@ -218,28 +219,77 @@ unsafe fun BilinearStoreRowPlanarF32Ptr(dstPtr: *U8, pTop: *F32, newW: I64) {
 	}
 }
 
-/// 64-bit 2-pixel-per-word horizontal mirror (4 pixels/iter unrolled).
+/// 64-bit 2-pixel-per-word horizontal mirror (4 pixels/iter unrolled when 8-byte aligned).
 // SAFETY: caller guarantees `dst` and `src` each hold `width * height * 4` valid bytes.
 unsafe fun FlipHorizontalPtrFast(dst: *U8, src: *U8, width: I64, height: I64) {
+	// SAFETY: pointer bounds are guaranteed by the enclosing unsafe fun contract; typed pointer casts are guarded by explicit alignment checks.
 	unsafe {
 		let rowBytes = width * 4
+		let aligned8 = ((dst as USize) & (7 as USize)) == 0 as USize &&
+			((src as USize) & (7 as USize)) == 0 as USize && (rowBytes & 7) == 0
+		if aligned8 {
+			var y: I64 = 0
+			for y < height {
+				let dstRow = dst + y * rowBytes
+				let srcRow = src + y * rowBytes
+				var x: I64 = 0
+				var srcOff = rowBytes
+				for x + 4 <= width {
+					let w0 = *((srcRow + srcOff - 8) as *U64)
+					let w1 = *((srcRow + srcOff - 16) as *U64)
+					*((dstRow + x * 4) as *U64) = (w0 >> 32u64) | (w0 << 32u64)
+					*((dstRow + x * 4 + 8) as *U64) = (w1 >> 32u64) | (w1 << 32u64)
+					srcOff -= 16
+					x += 4
+				}
+				for x < width {
+					srcOff -= 4
+					*((dstRow + x * 4) as *U32) = *((srcRow + srcOff) as *U32)
+					x += 1
+				}
+				y += 1
+			}
+			return
+		}
+		let aligned4 = ((dst as USize) & (3 as USize)) == 0 as USize && ((src as USize) & (3 as USize)) == 0 as USize
+		if aligned4 {
+			var y: I64 = 0
+			for y < height {
+				let dstRow = dst + y * rowBytes
+				let srcRow = src + y * rowBytes
+				var x: I64 = 0
+				var srcOff = rowBytes
+				for x + 4 <= width {
+					*((dstRow + x * 4) as *U32) = *((srcRow + srcOff - 4) as *U32)
+					*((dstRow + x * 4 + 4) as *U32) = *((srcRow + srcOff - 8) as *U32)
+					*((dstRow + x * 4 + 8) as *U32) = *((srcRow + srcOff - 12) as *U32)
+					*((dstRow + x * 4 + 12) as *U32) = *((srcRow + srcOff - 16) as *U32)
+					srcOff -= 16
+					x += 4
+				}
+				for x < width {
+					srcOff -= 4
+					*((dstRow + x * 4) as *U32) = *((srcRow + srcOff) as *U32)
+					x += 1
+				}
+				y += 1
+			}
+			return
+		}
 		var y: I64 = 0
 		for y < height {
 			let dstRow = dst + y * rowBytes
 			let srcRow = src + y * rowBytes
 			var x: I64 = 0
 			var srcOff = rowBytes
-			for x + 4 <= width {
-				let w0 = *((srcRow + srcOff - 8) as *U64)
-				let w1 = *((srcRow + srcOff - 16) as *U64)
-				*((dstRow + x * 4) as *U64) = (w0 >> 32u64) | (w0 << 32u64)
-				*((dstRow + x * 4 + 8) as *U64) = (w1 >> 32u64) | (w1 << 32u64)
-				srcOff -= 16
-				x += 4
-			}
 			for x < width {
 				srcOff -= 4
-				*((dstRow + x * 4) as *U32) = *((srcRow + srcOff) as *U32)
+				let d = dstRow + x * 4
+				let s = srcRow + srcOff
+				*d = *s
+				*(d + 1) = *(s + 1)
+				*(d + 2) = *(s + 2)
+				*(d + 3) = *(s + 3)
 				x += 1
 			}
 			y += 1

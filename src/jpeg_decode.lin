@@ -1,113 +1,284 @@
-// Baseline JPEG (ITU-T T.81 / JFIF) block and image decoder.
+//! Baseline JPEG (ITU-T T.81 / JFIF) image decoder and MCU scan pipeline.
 
-fun JpegDecodeErrorFromCode(code: I64) -> String {
-	if code == 1 {
-		"jpeg: invalid Huffman code in entropy stream"
-	} else if code == 2 {
-		"jpeg: invalid Huffman symbol index"
-	} else if code == 3 {
-		"jpeg: invalid DC category"
-	} else if code == 4 {
-		"jpeg: AC ZRL run exceeds block boundary"
-	} else {
-		"jpeg: AC run exceeds block boundary"
-	}
-}
-
-fun JpegConsumeRestartState(data: List[U8], brState: List[U64], expectedRst: I64) -> Result[Bool, String] {
-	brState[1] = 0u64
-	brState[2] = 0u64
-	let expectedMarker = 0xD0 + expectedRst
-	var marker = brState[3] as I64
-	var pos = brState[0] as I64
-	if marker == 0 {
-		for pos < data.Len() {
-			let b = data[pos] as I64
-			pos += 1
-			if b == 0xFF {
-				for pos < data.Len() {
-					let b2 = data[pos] as I64
-					pos += 1
-					if b2 == 0xFF {
-						continue
-					}
-					marker = b2
-					break
-				}
+fun JpegPaintMcuGeneral(
+	pixels: List[U8],
+	width: I64,
+	height: I64,
+	baseX: I64,
+	baseY: I64,
+	mcuW: I64,
+	mcuH: I64,
+	maxH: I64,
+	maxV: I64,
+	comps: List[JpegComp],
+	compBufs: List[List[I64]],
+	grayComp: JpegComp,
+	yComp: JpegComp,
+	cbComp: JpegComp,
+	crComp: JpegComp,
+	grayStride: I64,
+	yStride: I64,
+	cbStride: I64,
+	crStride: I64,
+) {
+	var ly: I64 = 0
+	for ly < mcuH {
+		let imgY = baseY + ly
+		if imgY >= height {
+			break
+		}
+		var lx: I64 = 0
+		for lx < mcuW {
+			let imgX = baseX + lx
+			if imgX >= width {
 				break
 			}
+			let outIdx = (imgY * width + imgX) * 4
+			if comps.Len() == 1 {
+				let sx0 = lx * grayComp.hSamp / maxH
+				let sy0 = ly * grayComp.vSamp / maxV
+				let yVal = ClampU8(compBufs[0][sy0 * grayStride + sx0])
+				pixels[outIdx] = yVal
+				pixels[outIdx + 1] = yVal
+				pixels[outIdx + 2] = yVal
+				pixels[outIdx + 3] = 255 as U8
+			} else {
+				let yVal = compBufs[0][ly * yComp.vSamp / maxV * yStride + lx * yComp.hSamp / maxH]
+				let cb = compBufs[1][ly * cbComp.vSamp / maxV * cbStride + lx * cbComp.hSamp / maxH] - 128
+				let cr = compBufs[2][ly * crComp.vSamp / maxV * crStride + lx * crComp.hSamp / maxH] - 128
+				let r = yVal + ((91881 * cr + 32768) >> 16)
+				let g = yVal - ((22554 * cb + 46802 * cr + 32768) >> 16)
+				let b = yVal + ((116130 * cb + 32768) >> 16)
+				pixels[outIdx] = ClampU8(r)
+				pixels[outIdx + 1] = ClampU8(g)
+				pixels[outIdx + 2] = ClampU8(b)
+				pixels[outIdx + 3] = 255 as U8
+			}
+			lx += 1
 		}
+		ly += 1
 	}
-	brState[0] = pos as U64
-	if marker != expectedMarker {
-		return .Err("jpeg: expected restart marker RST${expectedRst}, got 0x${marker}")
-	}
-	brState[3] = 0u64
-	brState[4] = 0u64
-	.Ok(true)
 }
 
-fun JpegDecodeBlock(
+fun JpegDecodeScan(
 	data: List[U8],
-	brState: List[U64],
-	dcTbl: JpegHuffDec,
-	acTbl: JpegHuffDec,
-	qtable: List[I64],
-	zigzag: Slice[I64],
-	cosTbl: Slice[I64],
-	dcPred: I64,
-	outBlock: List[I64],
-	coeffs: List[I64],
-	idctTmp: List[I64],
-) -> Result[I64, String] {
-	let outDc: List[I64] = [0]
-	let dcFastSym = dcTbl.fastSym
-	let dcFastLen = dcTbl.fastLen
-	let dcMin = dcTbl.minCode
-	let dcMax = dcTbl.maxCode
-	let dcValPtr = dcTbl.valPtr
-	let dcVals = dcTbl.vals
-	let acFastSym = acTbl.fastSym
-	let acFastLen = acTbl.fastLen
-	let acMin = acTbl.minCode
-	let acMax = acTbl.maxCode
-	let acValPtr = acTbl.valPtr
-	let acVals = acTbl.vals
-	var status: I64 = 0
-	fixed (data, brState, dcFastSym, dcFastLen, dcMin, dcMax, dcValPtr, dcVals, acFastSym, acFastLen, acMin, acMax, acValPtr, acVals, qtable, zigzag, cosTbl, outDc, outBlock, coeffs, idctTmp) {
-		// SAFETY: all slices/lists are pinned by `fixed` with validated Huffman and 64-element block capacities.
-		status = unsafe JpegDecodeBlockFastPtr(
-			data.AsPtr(),
-			data.Len(),
-			brState.AsPtr(),
-			dcFastSym.AsPtr(),
-			dcFastLen.AsPtr(),
-			dcMin.AsPtr(),
-			dcMax.AsPtr(),
-			dcValPtr.AsPtr(),
-			dcVals.AsPtr(),
-			dcVals.Len(),
-			acFastSym.AsPtr(),
-			acFastLen.AsPtr(),
-			acMin.AsPtr(),
-			acMax.AsPtr(),
-			acValPtr.AsPtr(),
-			acVals.AsPtr(),
-			acVals.Len(),
-			qtable.AsPtr(),
-			zigzag.AsPtr(),
-			cosTbl.AsPtr(),
-			dcPred,
-			outDc.AsPtr(),
-			outBlock.AsPtr(),
-			coeffs.AsPtr(),
-			idctTmp.AsPtr(),
-		)
+	scanPos: I64,
+	width: I64,
+	height: I64,
+	maxH: I64,
+	maxV: I64,
+	restartInterval: I64,
+	comps: List[JpegComp],
+	scanOrder: List[I64],
+	qtables: List[List[I64]],
+	dcTables: List[JpegHuffDec],
+	acTables: List[JpegHuffDec],
+) -> Result[Image, String] {
+	let mcuW = maxH * 8
+	let mcuH = maxV * 8
+	let mcuCols = (width + mcuW - 1) / mcuW
+	let mcuRows = (height + mcuH - 1) / mcuH
+	let totalMcus = mcuCols * mcuRows
+
+	let pixels = AllocZeroBytes(width * height * 4)
+	let brState: List[U64] = [scanPos as U64, 0u64, 0u64, 0u64, 0u64]
+	let dcPreds = AllocZeroI64(comps.Len())
+
+	let compBufs: List[List[I64]] = List[List[I64]].WithCapacity(comps.Len())
+	var cbIdx: I64 = 0
+	for cbIdx < comps.Len() {
+		compBufs.Push(AllocZeroI64(comps[cbIdx].hSamp * 8 * comps[cbIdx].vSamp * 8))
+		cbIdx += 1
 	}
-	if status != 0 {
-		return .Err(JpegDecodeErrorFromCode(status))
+	let blockBuf = AllocZeroI64(64)
+	let coeffsBuf = AllocZeroI64(64)
+	let idctTmp = AllocZeroI64(64)
+
+	let isGrayFast = comps.Len() == 1 && maxH == 1 && maxV == 1
+	let is444 = comps.Len() == 3 && maxH == 1 && maxV == 1
+	let grayComp = comps[0]
+	let yComp = comps[0]
+	let cbComp = if comps.Len() > 1 { comps[1] } else { comps[0] }
+	let crComp = if comps.Len() > 2 { comps[2] } else { comps[0] }
+	let grayStride = grayComp.hSamp * 8
+	let yStride = yComp.hSamp * 8
+	let cbStride = cbComp.hSamp * 8
+	let crStride = crComp.hSamp * 8
+
+	// Single-pin @NoGC fast path for 4:4:4 YCbCr without restart markers.
+	if is444 && restartInterval == 0 && scanOrder[0] == 0 && scanOrder[1] == 1 && scanOrder[2] == 2 {
+		match JpegDecode444ScanFast(
+			data,
+			pixels,
+			width,
+			height,
+			mcuCols,
+			mcuRows,
+			brState,
+			dcPreds,
+			compBufs[0],
+			compBufs[1],
+			compBufs[2],
+			coeffsBuf,
+			idctTmp,
+			qtables[yComp.qtId],
+			qtables[cbComp.qtId],
+			qtables[crComp.qtId],
+			dcTables[yComp.dcTableId],
+			acTables[yComp.acTableId],
+			dcTables[cbComp.dcTableId],
+			acTables[cbComp.acTableId],
+			dcTables[crComp.dcTableId],
+			acTables[crComp.acTableId],
+		) {
+			.Ok(_) => return .Ok(Image{ width: width; height: height; pixels: pixels })
+			.Err(e) => return .Err(e)
+		}
 	}
-	.Ok(outDc[0])
+
+	var mcuIndex: I64 = 0
+	var expectedRst: I64 = 0
+	var mcuRow: I64 = 0
+	for mcuRow < mcuRows {
+		var mcuCol: I64 = 0
+		for mcuCol < mcuCols {
+			if restartInterval > 0 && mcuIndex > 0 && mcuIndex % restartInterval == 0 {
+				match JpegConsumeRestartState(data, brState, expectedRst) {
+					.Ok(_) => {}
+					.Err(e) => return .Err(e)
+				}
+				expectedRst = expectedRst + 1 & 7
+				var rc: I64 = 0
+				for rc < dcPreds.Len() {
+					dcPreds[rc] = 0
+					rc += 1
+				}
+			}
+
+			var so: I64 = 0
+			for so < scanOrder.Len() {
+				let ci = scanOrder[so]
+				let comp = comps[ci]
+				let cBuf = compBufs[ci]
+				let cStride = comp.hSamp * 8
+				if comp.hSamp == 1 && comp.vSamp == 1 {
+					let nextDc = match JpegDecodeBlock(
+						data,
+						brState,
+						dcTables[comp.dcTableId],
+						acTables[comp.acTableId],
+						qtables[comp.qtId],
+						JPEG_ZIGZAG,
+						JPEG_DCT_COS,
+						dcPreds[ci],
+						cBuf,
+						coeffsBuf,
+						idctTmp,
+					) {
+						.Ok(v) => v
+						.Err(e) => return .Err(e)
+					}
+					dcPreds[ci] = nextDc
+				} else {
+					var by: I64 = 0
+					for by < comp.vSamp {
+						var bx: I64 = 0
+						for bx < comp.hSamp {
+							let nextDc = match JpegDecodeBlock(
+								data,
+								brState,
+								dcTables[comp.dcTableId],
+								acTables[comp.acTableId],
+								qtables[comp.qtId],
+								JPEG_ZIGZAG,
+								JPEG_DCT_COS,
+								dcPreds[ci],
+								blockBuf,
+								coeffsBuf,
+								idctTmp,
+							) {
+								.Ok(v) => v
+								.Err(e) => return .Err(e)
+							}
+							dcPreds[ci] = nextDc
+							var py: I64 = 0
+							for py < 8 {
+								let dstRow = (by * 8 + py) * cStride + bx * 8
+								let srcRow = py * 8
+								var px: I64 = 0
+								for px < 8 {
+									cBuf[dstRow + px] = blockBuf[srcRow + px]
+									px += 1
+								}
+								py += 1
+							}
+							bx += 1
+						}
+						by += 1
+					}
+				}
+				so += 1
+			}
+
+			let baseX = mcuCol * mcuW
+			let baseY = mcuRow * mcuH
+			if isGrayFast {
+				let plane = compBufs[0]
+				fixed (pixels, plane) {
+					// SAFETY: `pixels` holds `width * height * 4` bytes and `plane` holds 64 `I64`s.
+					unsafe JpegPaintMcuGrayPtr(pixels.AsPtr(), width, height, baseX, baseY, plane.AsPtr())
+				}
+			} else if is444 {
+				let yPlane = compBufs[0]
+				let cbPlane = compBufs[1]
+				let crPlane = compBufs[2]
+				fixed (pixels, yPlane, cbPlane, crPlane) {
+					// SAFETY: `pixels` holds `width * height * 4` bytes and planes hold 64 `I64`s.
+					unsafe JpegPaintMcu444Ptr(
+						pixels.AsPtr(),
+						width,
+						height,
+						baseX,
+						baseY,
+						yPlane.AsPtr(),
+						cbPlane.AsPtr(),
+						crPlane.AsPtr(),
+					)
+				}
+			} else {
+				JpegPaintMcuGeneral(
+					pixels,
+					width,
+					height,
+					baseX,
+					baseY,
+					mcuW,
+					mcuH,
+					maxH,
+					maxV,
+					comps,
+					compBufs,
+					grayComp,
+					yComp,
+					cbComp,
+					crComp,
+					grayStride,
+					yStride,
+					cbStride,
+					crStride,
+				)
+			}
+
+			mcuIndex += 1
+			mcuCol += 1
+		}
+		mcuRow += 1
+	}
+
+	if mcuIndex != totalMcus {
+		return .Err("jpeg: incomplete MCU decode")
+	}
+	.Ok(Image{ width: width; height: height; pixels: pixels })
 }
 
 /// Decodes a Baseline JPEG (ITU-T T.81 / JFIF) byte stream into an RGBA8 `Image`.
@@ -145,7 +316,6 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 	var pos: I64 = 2
 
 	for pos < n {
-		// Find next marker prefix 0xFF.
 		if data[pos] != 0xFF as U8 {
 			return .Err("jpeg: expected 0xFF marker prefix at offset ${pos}")
 		}
@@ -177,147 +347,21 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 		pos = segEnd
 
 		if marker == JPEG_DQT {
-			var p = segStart
-			for p < segEnd {
-				let pqTq = data[p] as I64
-				p += 1
-				let pq = (pqTq >> 4) & 0x0F
-				let tq = pqTq & 0x0F
-				if tq > 3 {
-					return .Err("jpeg: invalid DQT table id ${tq}")
-				}
-				if pq == 0 {
-					if p + 64 > segEnd {
-						return .Err("jpeg: truncated 8-bit DQT table")
-					}
-					let qt = AllocZeroI64(64)
-					var i: I64 = 0
-					for i < 64 {
-						qt[i] = data[p + i] as I64
-						i += 1
-					}
-					qtables[tq] = qt
-					qdefined[tq] = true
-					p += 64
-				} else if pq == 1 {
-					if p + 128 > segEnd {
-						return .Err("jpeg: truncated 16-bit DQT table")
-					}
-					let qt = AllocZeroI64(64)
-					var i: I64 = 0
-					for i < 64 {
-						qt[i] = try ReadU16BE(data, p + i * 2)
-						i += 1
-					}
-					qtables[tq] = qt
-					qdefined[tq] = true
-					p += 128
-				} else {
-					return .Err("jpeg: invalid DQT precision ${pq}")
-				}
-			}
+			_ = try JpegParseDqtSegment(data, segStart, segEnd, qtables, qdefined)
 		} else if marker == JPEG_DHT {
-			var p = segStart
-			for p < segEnd {
-				if p + 17 > segEnd {
-					return .Err("jpeg: truncated DHT header")
-				}
-				let tcTh = data[p] as I64
-				p += 1
-				let tc = (tcTh >> 4) & 0x0F
-				let th = tcTh & 0x0F
-				if tc > 1 || th > 3 {
-					return .Err("jpeg: invalid DHT class/id (${tc}, ${th})")
-				}
-				let counts: List[I64] = List[I64].WithCapacity(16)
-				var total: I64 = 0
-				var i: I64 = 0
-				for i < 16 {
-					let c = data[p + i] as I64
-					counts.Push(c)
-					total += c
-					i += 1
-				}
-				p += 16
-				if total > 256 {
-					return .Err("jpeg: DHT symbol count ${total} exceeds 256")
-				}
-				if p + total > segEnd {
-					return .Err("jpeg: truncated DHT symbol list (expected ${total} symbols, ${segEnd - p} bytes remain)")
-				}
-				let vals: List[I64] = List[I64].WithCapacity(total)
-				var j: I64 = 0
-				for j < total {
-					vals.Push(data[p + j] as I64)
-					j += 1
-				}
-				p += total
-				let htbl = match BuildJpegHuffDec(counts, vals) {
-					.Ok(t) => t
-					.Err(e) => return .Err(e)
-				}
-				if tc == 0 {
-					dcTables[th] = htbl
-				} else {
-					acTables[th] = htbl
-				}
-			}
+			_ = try JpegParseDhtSegment(data, segStart, segEnd, dcTables, acTables)
 		} else if marker == JPEG_DRI {
 			if segLen != 4 {
 				return .Err("jpeg: invalid DRI length ${segLen}")
 			}
 			restartInterval = try ReadU16BE(data, segStart)
 		} else if marker == JPEG_SOF0 || marker == JPEG_SOF1 {
-			if segEnd - segStart < 6 {
-				return .Err("jpeg: truncated SOF0 header")
-			}
-			let precision = data[segStart] as I64
-			if precision != 8 {
-				return .Err("jpeg: unsupported sample precision ${precision} (only 8-bit supported)")
-			}
-			height = try ReadU16BE(data, segStart + 1)
-			width = try ReadU16BE(data, segStart + 3)
-			_ = try ValidateImageDimensions(width, height)
-			let numComps = data[segStart + 5] as I64
-			if numComps != 1 && numComps != 3 {
-				return .Err("jpeg: unsupported component count ${numComps} (expected 1 or 3)")
-			}
-			if segStart + 6 + numComps * 3 > segEnd {
-				return .Err("jpeg: truncated SOF0 component specifications")
-			}
-			comps = []
-			maxH = 1
-			maxV = 1
-			var c: I64 = 0
-			for c < numComps {
-				let off = segStart + 6 + c * 3
-				let cid = data[off] as I64
-				let samp = data[off + 1] as I64
-				let hSamp = (samp >> 4) & 0x0F
-				let vSamp = samp & 0x0F
-				let qtId = data[off + 2] as I64
-				if hSamp < 1 || hSamp > 4 || vSamp < 1 || vSamp > 4 {
-					return .Err("jpeg: invalid sampling factors ${hSamp}x${vSamp}")
-				}
-				if qtId > 3 {
-					return .Err("jpeg: invalid component quantization table id ${qtId}")
-				}
-				if hSamp > maxH {
-					maxH = hSamp
-				}
-				if vSamp > maxV {
-					maxV = vSamp
-				}
-				comps.Push(JpegComp{
-					id: cid
-					hSamp: hSamp
-					vSamp: vSamp
-					qtId: qtId
-					dcTableId: 0
-					acTableId: 0
-				})
-				c += 1
-			}
+			let sof = try JpegParseSofSegment(data, segStart, segEnd)
+			width = sof.width
+			height = sof.height
+			comps = sof.comps
+			maxH = sof.maxH
+			maxV = sof.maxV
 			hasSof = true
 		} else if marker >= 0xC2 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
 			return .Err("jpeg: unsupported SOF marker 0x${marker} (only Baseline DCT SOF0 supported)")
@@ -325,300 +369,22 @@ pub fun DecodeJpeg(data: List[U8]) -> Result[Image, String] {
 			if !hasSof {
 				return .Err("jpeg: SOS encountered before SOF0")
 			}
-			if segEnd - segStart < 1 {
-				return .Err("jpeg: truncated SOS header")
-			}
-			let ns = data[segStart] as I64
-			if ns != comps.Len() {
-				return .Err("jpeg: multi-scan JPEG not supported (scan comps ${ns} != frame comps ${comps.Len()})")
-			}
-			if segStart + 1 + ns * 2 + 3 > segEnd {
-				return .Err("jpeg: truncated SOS component selectors")
-			}
-			let scanOrder: List[I64] = List[I64].WithCapacity(ns)
-			var si: I64 = 0
-			for si < ns {
-				let cs = data[segStart + 1 + si * 2] as I64
-				let tdTa = data[segStart + 2 + si * 2] as I64
-				let td = (tdTa >> 4) & 0x0F
-				let ta = tdTa & 0x0F
-				if td > 3 || ta > 3 {
-					return .Err("jpeg: invalid SOS Huffman table selector (${td}, ${ta})")
-				}
-				var found: I64 = -1
-				var ci: I64 = 0
-				for ci < comps.Len() {
-					if comps[ci].id == cs {
-						found = ci
-						break
-					}
-					ci += 1
-				}
-				if found < 0 {
-					return .Err("jpeg: SOS references unknown component id ${cs}")
-				}
-				let old = comps[found]
-				comps[found] = JpegComp{
-					id: old.id
-					hSamp: old.hSamp
-					vSamp: old.vSamp
-					qtId: old.qtId
-					dcTableId: td
-					acTableId: ta
-				}
-				scanOrder.Push(found)
-				si += 1
-			}
-			let ss = data[segStart + 1 + ns * 2] as I64
-			let se = data[segStart + 2 + ns * 2] as I64
-			let ahAl = data[segStart + 3 + ns * 2] as I64
-			if ss != 0 || se != 63 || ahAl != 0 {
-				return .Err("jpeg: non-baseline SOS spectral selection (Ss=${ss}, Se=${se}, AhAl=${ahAl})")
-			}
-
-			// Validate all referenced tables exist.
-			var vc: I64 = 0
-			for vc < comps.Len() {
-				let comp = comps[vc]
-				if !qdefined[comp.qtId] {
-					return .Err("jpeg: missing DQT table ${comp.qtId}")
-				}
-				if !dcTables[comp.dcTableId].defined {
-					return .Err("jpeg: missing DC Huffman table ${comp.dcTableId}")
-				}
-				if !acTables[comp.acTableId].defined {
-					return .Err("jpeg: missing AC Huffman table ${comp.acTableId}")
-				}
-				vc += 1
-			}
-
-			// Decode MCUs from entropy-coded stream starting at `pos`.
-			let mcuW = maxH * 8
-			let mcuH = maxV * 8
-			let mcuCols = (width + mcuW - 1) / mcuW
-			let mcuRows = (height + mcuH - 1) / mcuH
-			let totalMcus = mcuCols * mcuRows
-
-			let pixels = AllocZeroBytes(width * height * 4)
-			let brState: List[U64] = [pos as U64, 0u64, 0u64, 0u64, 0u64]
-			let dcPreds = AllocZeroI64(comps.Len())
-
-			// Reusable per-component MCU sample buffers.
-			let compBufs: List[List[I64]] = List[List[I64]].WithCapacity(comps.Len())
-			var cbIdx: I64 = 0
-			for cbIdx < comps.Len() {
-				compBufs.Push(AllocZeroI64(comps[cbIdx].hSamp * 8 * comps[cbIdx].vSamp * 8))
-				cbIdx += 1
-			}
-			let blockBuf = AllocZeroI64(64)
-			let coeffsBuf = AllocZeroI64(64)
-			let idctTmp = AllocZeroI64(64)
-
-			// Common-case sampling metadata hoisted out of the per-pixel write loop.
-			let isGrayFast = comps.Len() == 1 && maxH == 1 && maxV == 1
-			let is444 = comps.Len() == 3 && maxH == 1 && maxV == 1
-			let grayComp = comps[0]
-			let yComp = comps[0]
-			let cbComp = if comps.Len() > 1 { comps[1] } else { comps[0] }
-			let crComp = if comps.Len() > 2 { comps[2] } else { comps[0] }
-			let grayStride = grayComp.hSamp * 8
-			let yStride = yComp.hSamp * 8
-			let cbStride = cbComp.hSamp * 8
-			let crStride = crComp.hSamp * 8
-
-			// Single-pin @NoGC fast path for 4:4:4 YCbCr without restart markers.
-			if is444 && restartInterval == 0 && scanOrder[0] == 0 && scanOrder[1] == 1 && scanOrder[2] == 2 {
-				match JpegDecode444ScanFast(
-					data,
-					pixels,
-					width,
-					height,
-					mcuCols,
-					mcuRows,
-					brState,
-					dcPreds,
-					compBufs[0],
-					compBufs[1],
-					compBufs[2],
-					coeffsBuf,
-					idctTmp,
-					qtables[yComp.qtId],
-					qtables[cbComp.qtId],
-					qtables[crComp.qtId],
-					dcTables[yComp.dcTableId],
-					acTables[yComp.acTableId],
-					dcTables[cbComp.dcTableId],
-					acTables[cbComp.acTableId],
-					dcTables[crComp.dcTableId],
-					acTables[crComp.acTableId],
-				) {
-					.Ok(_) => return .Ok(Image{ width: width; height: height; pixels: pixels })
-					.Err(e) => return .Err(e)
-				}
-			}
-
-			var mcuIndex: I64 = 0
-			var expectedRst: I64 = 0
-			var mcuRow: I64 = 0
-			for mcuRow < mcuRows {
-				var mcuCol: I64 = 0
-				for mcuCol < mcuCols {
-					if restartInterval > 0 && mcuIndex > 0 && mcuIndex % restartInterval == 0 {
-						match JpegConsumeRestartState(data, brState, expectedRst) {
-							.Ok(_) => {}
-							.Err(e) => return .Err(e)
-						}
-						expectedRst = expectedRst + 1 & 7
-						var rc: I64 = 0
-						for rc < dcPreds.Len() {
-							dcPreds[rc] = 0
-							rc += 1
-						}
-					}
-
-					var so: I64 = 0
-					for so < scanOrder.Len() {
-						let ci = scanOrder[so]
-						let comp = comps[ci]
-						let cBuf = compBufs[ci]
-						let cStride = comp.hSamp * 8
-						if comp.hSamp == 1 && comp.vSamp == 1 {
-							let nextDc = match JpegDecodeBlock(
-								data,
-								brState,
-								dcTables[comp.dcTableId],
-								acTables[comp.acTableId],
-								qtables[comp.qtId],
-								JPEG_ZIGZAG,
-								JPEG_DCT_COS,
-								dcPreds[ci],
-								cBuf,
-								coeffsBuf,
-								idctTmp,
-							) {
-								.Ok(v) => v
-								.Err(e) => return .Err(e)
-							}
-							dcPreds[ci] = nextDc
-						} else {
-							var by: I64 = 0
-							for by < comp.vSamp {
-								var bx: I64 = 0
-								for bx < comp.hSamp {
-									let nextDc = match JpegDecodeBlock(
-										data,
-										brState,
-										dcTables[comp.dcTableId],
-										acTables[comp.acTableId],
-										qtables[comp.qtId],
-										JPEG_ZIGZAG,
-										JPEG_DCT_COS,
-										dcPreds[ci],
-										blockBuf,
-										coeffsBuf,
-										idctTmp,
-									) {
-										.Ok(v) => v
-										.Err(e) => return .Err(e)
-									}
-									dcPreds[ci] = nextDc
-									var py: I64 = 0
-									for py < 8 {
-										let dstRow = (by * 8 + py) * cStride + bx * 8
-										let srcRow = py * 8
-										var px: I64 = 0
-										for px < 8 {
-											cBuf[dstRow + px] = blockBuf[srcRow + px]
-											px += 1
-										}
-										py += 1
-									}
-									bx += 1
-								}
-								by += 1
-							}
-						}
-						so += 1
-					}
-
-					// Write MCU pixels into RGBA8 output buffer.
-					let baseX = mcuCol * mcuW
-					let baseY = mcuRow * mcuH
-					if isGrayFast {
-						let plane = compBufs[0]
-						fixed (pixels, plane) {
-							// SAFETY: `pixels` holds `width * height * 4` bytes and `plane` holds 64 `I64`s.
-							unsafe JpegPaintMcuGrayPtr(pixels.AsPtr(), width, height, baseX, baseY, plane.AsPtr())
-						}
-					} else if is444 {
-						let yPlane = compBufs[0]
-						let cbPlane = compBufs[1]
-						let crPlane = compBufs[2]
-						fixed (pixels, yPlane, cbPlane, crPlane) {
-							// SAFETY: `pixels` holds `width * height * 4` bytes and planes hold 64 `I64`s.
-							unsafe JpegPaintMcu444Ptr(
-								pixels.AsPtr(),
-								width,
-								height,
-								baseX,
-								baseY,
-								yPlane.AsPtr(),
-								cbPlane.AsPtr(),
-								crPlane.AsPtr(),
-							)
-						}
-					} else {
-						var ly: I64 = 0
-						for ly < mcuH {
-							let imgY = baseY + ly
-							if imgY >= height {
-								break
-							}
-							var lx: I64 = 0
-							for lx < mcuW {
-								let imgX = baseX + lx
-								if imgX >= width {
-									break
-								}
-								let outIdx = (imgY * width + imgX) * 4
-								if comps.Len() == 1 {
-									let sx0 = lx * grayComp.hSamp / maxH
-									let sy0 = ly * grayComp.vSamp / maxV
-									let yVal = ClampU8(compBufs[0][sy0 * grayStride + sx0])
-									pixels[outIdx] = yVal
-									pixels[outIdx + 1] = yVal
-									pixels[outIdx + 2] = yVal
-									pixels[outIdx + 3] = 255 as U8
-								} else {
-									let yVal = compBufs[0][ly * yComp.vSamp / maxV * yStride + lx * yComp.hSamp / maxH]
-									let cb = compBufs[1][ly * cbComp.vSamp / maxV * cbStride + lx * cbComp.hSamp / maxH] - 128
-									let cr = compBufs[2][ly * crComp.vSamp / maxV * crStride + lx * crComp.hSamp / maxH] - 128
-									let r = yVal + ((91881 * cr + 32768) >> 16)
-									let g = yVal - ((22554 * cb + 46802 * cr + 32768) >> 16)
-									let b = yVal + ((116130 * cb + 32768) >> 16)
-									pixels[outIdx] = ClampU8(r)
-									pixels[outIdx + 1] = ClampU8(g)
-									pixels[outIdx + 2] = ClampU8(b)
-									pixels[outIdx + 3] = 255 as U8
-								}
-								lx += 1
-							}
-							ly += 1
-						}
-					}
-
-					mcuIndex += 1
-					mcuCol += 1
-				}
-				mcuRow += 1
-			}
-
-			if mcuIndex != totalMcus {
-				return .Err("jpeg: incomplete MCU decode")
-			}
-			return .Ok(Image{ width: width; height: height; pixels: pixels })
+			let scanOrder = try JpegParseSosSegment(data, segStart, segEnd, comps, qdefined, dcTables, acTables)
+			return JpegDecodeScan(
+				data,
+				pos,
+				width,
+				height,
+				maxH,
+				maxV,
+				restartInterval,
+				comps,
+				scanOrder,
+				qtables,
+				dcTables,
+				acTables,
+			)
 		}
-		// Other markers (APP0..APP15, COM, etc.) are safely skipped via segEnd.
 	}
 
 	.Err("jpeg: unexpected end of stream without SOS image scan")

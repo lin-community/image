@@ -190,13 +190,26 @@ unsafe fun SimdCopyBytesPtr(dst: *U8, src: *U8, len: I64) {
 @NoGC
 // SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 unsafe fun ScalarFillColorPtr(dst: *U8, count: I64, color: Color) {
+	// SAFETY: pointer bounds are guaranteed by caller; `*U32` store is guarded by 4-byte alignment check.
 	unsafe {
-		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
-			((color.a as U32) << 24u32)
-		var i: I64 = 0
-		for i < count {
-			*((dst + i * 4) as *U32) = packed
-			i += 1
+		if ((dst as USize) & (3 as USize)) == 0 as USize {
+			let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+				((color.a as U32) << 24u32)
+			var i: I64 = 0
+			for i < count {
+				*((dst + i * 4) as *U32) = packed
+				i += 1
+			}
+		} else {
+			var i: I64 = 0
+			for i < count {
+				let p = dst + i * 4
+				*p = color.r
+				*(p + 1) = color.g
+				*(p + 2) = color.b
+				*(p + 3) = color.a
+				i += 1
+			}
 		}
 	}
 }
@@ -204,6 +217,7 @@ unsafe fun ScalarFillColorPtr(dst: *U8, count: I64, color: Color) {
 @NoGC
 // SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 unsafe fun Vec16FillColorPtr(dst: *U8, count: I64, color: Color) {
+	// SAFETY: pointer bounds are guaranteed by caller; tail `*U32` store is guarded by 4-byte alignment check.
 	unsafe {
 		let total = count * 4
 		let pat = SimdMakeRgbaMask16(color.r, color.g, color.b, color.a)
@@ -219,11 +233,21 @@ unsafe fun Vec16FillColorPtr(dst: *U8, count: I64, color: Color) {
 			pat.Store(dst + i)
 			i += 16
 		}
-		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
-			((color.a as U32) << 24u32)
-		for i + 4 <= total {
-			*((dst + i) as *U32) = packed
-			i += 4
+		if ((dst as USize) & (3 as USize)) == 0 as USize {
+			let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+				((color.a as U32) << 24u32)
+			for i + 4 <= total {
+				*((dst + i) as *U32) = packed
+				i += 4
+			}
+		} else {
+			for i + 4 <= total {
+				*(dst + i) = color.r
+				*(dst + i + 1) = color.g
+				*(dst + i + 2) = color.b
+				*(dst + i + 3) = color.a
+				i += 4
+			}
 		}
 	}
 }
@@ -231,6 +255,7 @@ unsafe fun Vec16FillColorPtr(dst: *U8, count: I64, color: Color) {
 @NoGC
 // SAFETY: caller guarantees `dst` is valid for writes of `count * 4` bytes.
 unsafe fun Vec32FillColorPtr(dst: *U8, count: I64, color: Color) {
+	// SAFETY: pointer bounds are guaranteed by caller; tail `*U32` store is guarded by 4-byte alignment check.
 	unsafe {
 		let total = count * 4
 		let pat = SimdMakeRgbaMask32(color.r, color.g, color.b, color.a)
@@ -243,11 +268,21 @@ unsafe fun Vec32FillColorPtr(dst: *U8, count: I64, color: Color) {
 			pat.lo.Store(dst + i)
 			i += 16
 		}
-		let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
-			((color.a as U32) << 24u32)
-		for i + 4 <= total {
-			*((dst + i) as *U32) = packed
-			i += 4
+		if ((dst as USize) & (3 as USize)) == 0 as USize {
+			let packed = (color.r as U32) | ((color.g as U32) << 8u32) | ((color.b as U32) << 16u32) |
+				((color.a as U32) << 24u32)
+			for i + 4 <= total {
+				*((dst + i) as *U32) = packed
+				i += 4
+			}
+		} else {
+			for i + 4 <= total {
+				*(dst + i) = color.r
+				*(dst + i + 1) = color.g
+				*(dst + i + 2) = color.b
+				*(dst + i + 3) = color.a
+				i += 4
+			}
 		}
 	}
 }

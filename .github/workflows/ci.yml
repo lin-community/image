@@ -53,14 +53,39 @@ jobs:
         run: lin fmt --check .
 
       - name: Static check
-        run: lin check --deny-warnings .
+        run: lin check --deny-warnings --include-tests .
 
       - name: Run tests
         run: lin test --no-cache -v .
 
+      - name: Run tests (opt speed)
+        run: lin test --no-cache --opt speed -v .
+
       - name: Run tests with race detector (Linux)
         if: runner.os == 'Linux'
         run: lin test --no-cache --race -v .
+
+      - name: Run tests with UBSan (Linux)
+        if: runner.os == 'Linux'
+        run: lin test --no-cache --ubsan -v .
+
+      - name: Pure-Lin and file size gate
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in src/*.lin; do
+            case "$f" in *_test.lin) continue ;; esac
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 600 ]; then
+              echo "ERROR: $f has $lines lines (> 600)"
+              exit 1
+            fi
+            if grep -nE '(std\.ffi|core\.ffi|@Extern|@Link)' "$f"; then
+              echo "ERROR: FFI symbol found in $f"
+              exit 1
+            fi
+          done
 
   benchmark:
     name: Benchmark (ubuntu-latest)

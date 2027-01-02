@@ -176,6 +176,7 @@ unsafe fun Vp8lApplyInverseColorIndexingPtr(
 	palette: *U32,
 	colorTableSize: I64,
 ) {
+	// SAFETY: pointer bounds and palette size are guaranteed by the enclosing unsafe fun contract.
 	unsafe {
 		let bitsPerPixel = 8 >> widthBits
 		let pixelMask = (1 << bitsPerPixel) - 1
