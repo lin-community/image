@@ -303,6 +303,7 @@ unsafe fun FlipHorizontalPtrFast(dst: *U8, src: *U8, width: I64, height: I64) {
 unsafe fun PngFilterAllRowsPtr(dst: *U8, pixels: *U8, width: I64, height: I64) {
 	let bpp: I64 = 4
 	let rowBytes = width * bpp
+	// SAFETY: caller preconditions guarantee `pixels[0..height*rowBytes)` and `dst[0..height*(1+rowBytes))` are valid.
 	unsafe {
 		var y: I64 = 0
 		for y < height {

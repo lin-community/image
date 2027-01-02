@@ -1,0 +1,182 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MakeFuzzSourceImage() -> Image {
+	let img = Image.New(24, 16)
+	var y: I64 = 0
+	for y < 16 {
+		var x: I64 = 0
+		for x < 24 {
+			img.SetPixel(x, y, Color.Rgba(
+				(x * 11 % 256) as U8,
+				(y * 15 % 256) as U8,
+				((x ^ y) * 9 % 256) as U8,
+				if (x + y) % 3 == 0 { 180u8 } else { 255u8 },
+			))
+			x += 1
+		}
+		y += 1
+	}
+	img
+}
+
+fun SlicePrefix(src: List[U8], n: I64) -> List[U8] {
+	let out: List[U8] = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n && i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestCodecTruncationAndBitFlipFuzzZeroPanics(t: ^testing.Test) {
+	let src = MakeFuzzSourceImage()
+	let pngRaw = match EncodePng(src) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodePng failed: " + e)
+			return
+		}
+	}
+	let jpgRaw = match EncodeJpeg(src, 80) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodeJpeg failed: " + e)
+			return
+		}
+	}
+	let webpRaw = match EncodeWebpLossless(src) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("EncodeWebpLossless failed: " + e)
+			return
+		}
+	}
+
+	// Prefix truncation fuzz across PNG, JPEG, and WebP Lossless — zero panics allowed.
+	var step: I64 = 0
+	for step < 64 {
+		let cutPng = step * pngRaw.Len() / 64
+		_ = DecodePng(SlicePrefix(pngRaw, cutPng))
+		let cutJpg = step * jpgRaw.Len() / 64
+		_ = DecodeJpeg(SlicePrefix(jpgRaw, cutJpg))
+		let cutWebp = step * webpRaw.Len() / 64
+		_ = DecodeWebp(SlicePrefix(webpRaw, cutWebp))
+		step += 1
+	}
+
+	// Deterministic single-byte corruption fuzz across headers and payloads.
+	var rng: U64 = 0x517CC1B727220A95u64
+	var trial: I64 = 0
+	for trial < 60 {
+		rng = rng ^ (rng << 13u64)
+		rng = rng ^ (rng >> 7u64)
+		rng = rng ^ (rng << 17u64)
+		let mutPng = SlicePrefix(pngRaw, pngRaw.Len())
+		let idxP = (rng % mutPng.Len() as U64) as I64
+		mutPng[idxP] = mutPng[idxP] ^ 0x5Au8
+		_ = Decode(mutPng)
+
+		let mutJpg = SlicePrefix(jpgRaw, jpgRaw.Len())
+		let idxJ = ((rng >> 8u64) % mutJpg.Len() as U64) as I64
+		mutJpg[idxJ] = mutJpg[idxJ] ^ 0xA5u8
+		_ = Decode(mutJpg)
+
+		let mutWebp = SlicePrefix(webpRaw, webpRaw.Len())
+		let idxW = ((rng >> 16u64) % mutWebp.Len() as U64) as I64
+		mutWebp[idxW] = mutWebp[idxW] ^ 0xFFu8
+		_ = Decode(mutWebp)
+		trial += 1
+	}
+
+	// Giant-dimension PNG header bomb (100000 x 100000) rejected cleanly before allocation.
+	let bombPng = SlicePrefix(pngRaw, pngRaw.Len())
+	if bombPng.Len() > 24 {
+		// Overwrite IHDR width/height (bytes 16..24) with 100000 = 0x000186A0.
+		bombPng[16] = 0x00u8
+		bombPng[17] = 0x01u8
+		bombPng[18] = 0x86u8
+		bombPng[19] = 0xA0u8
+		bombPng[20] = 0x00u8
+		bombPng[21] = 0x01u8
+		bombPng[22] = 0x86u8
+		bombPng[23] = 0xA0u8
+		match DecodePng(bombPng) {
+			.Ok(_) => t.Fail("expected error on forged giant PNG dimensions")
+			.Err(_) => {}
+		}
+	}
+
+	// Extreme Image.TryNew / Crop / Resize bounds rejected fail-closed.
+	match Image.TryNew(100_000, 100_000) {
+		.Ok(_) => t.Fail("expected TryNew failure on extreme dimensions")
+		.Err(_) => {}
+	}
+	match src.Crop(0x7FFFFFFFFFFFFFF0, 0, 100, 10) {
+		.Ok(_) => t.Fail("expected Crop overflow rejection")
+		.Err(_) => {}
+	}
+	match src.ResizeBilinear(0, 10) {
+		.Ok(_) => t.Fail("expected ResizeBilinear zero width rejection")
+		.Err(_) => {}
+	}
+	t.Assert(true, "fuzz and bounds guards completed without panic")
+}
+
+@Test
+fun TestConcurrentMultiFormatDecodeRace(t: ^testing.Test) {
+	let src = MakeFuzzSourceImage()
+	let pngRaw = match EncodePng(src) {
+		.Ok(b) => b
+		.Err(_) => return
+	}
+	let jpgRaw = match EncodeJpeg(src, 85) {
+		.Ok(b) => b
+		.Err(_) => return
+	}
+	let webpRaw = match EncodeWebpLossless(src) {
+		.Ok(b) => b
+		.Err(_) => return
+	}
+
+	let tasks: List[Task[I64]] = []
+	var wid: I64 = 0
+	for wid < 4 {
+		let task = spawn {
+			var ok: I64 = 0
+			var k: I64 = 0
+			for k < 15 {
+				match DecodePng(pngRaw) {
+					.Ok(im) => if im.width == 24 && im.height == 16 {
+						ok += 1
+					}
+					.Err(_) => {}
+				}
+				match DecodeJpeg(jpgRaw) {
+					.Ok(im) => if im.width == 24 && im.height == 16 {
+						ok += 1
+					}
+					.Err(_) => {}
+				}
+				match DecodeWebp(webpRaw) {
+					.Ok(im) => if im.width == 24 && im.height == 16 {
+						ok += 1
+					}
+					.Err(_) => {}
+				}
+				k += 1
+			}
+			ok
+		}
+		tasks.Push(task)
+		wid += 1
+	}
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Equal(tasks[i].Join(), 45, "concurrent PNG/JPEG/WebP decode worker passed")
+		i += 1
+	}
+}
